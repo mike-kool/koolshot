@@ -64,10 +64,10 @@ final class SoundTrack {
     /// The recorder notes in the file's name what was switched on.
     static func names(_ url: URL, _ channels: [Int]) -> [String] {
         let file = url.deletingPathExtension().lastPathComponent
-        // A recording with narration added has it as its last sound; the others are named as they were.
-        if file.hasSuffix(Narrator.suffix), !channels.isEmpty {
-            let before = url.deletingLastPathComponent().appendingPathComponent(String(file.dropLast(Narrator.suffix.count)) + ".mp4")
-            return (channels.count > 1 ? names(before, Array(channels.dropLast())) : []) + ["Narration"]
+        // A recording with narration added (or music, or effects) has it as its last sound; the others are named as they were.
+        if let l = AddedSound.last(in: file), !channels.isEmpty {
+            let before = url.deletingLastPathComponent().appendingPathComponent(l.before + ".mp4")
+            return (channels.count > 1 ? names(before, Array(channels.dropLast())) : []) + [l.kind.title]
         }
         if channels.count == 1 { return [file.hasSuffix("-microphone") ? "Microphone" : file.hasSuffix("-computer") ? "Computer" : file.hasSuffix("-both") ? "Both mixed" : "Sound"] }
         // The computer's audio is always recorded in stereo, and a microphone usually isn't. If both are, this is a guess, and the user can swap them.

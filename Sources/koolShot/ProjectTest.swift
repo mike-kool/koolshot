@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -130,3 +131,4 @@ extension SelfTest {
         check(fm.fileExists(atPath: inside.path), "closing a project never removes its recording")
     }
 }
+#endif

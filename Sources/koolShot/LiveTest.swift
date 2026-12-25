@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 import SwiftUI
@@ -279,3 +280,4 @@ extension SelfTest {
         check(m.cuts == [1...2], "and that can be undone")
     }
 }
+#endif

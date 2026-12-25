@@ -6,10 +6,12 @@ enum Updates {
     static let feed = URL(string: "https://koolshot.pages.dev/version.json")!
     /// Where the download buttons are. Fixed here, so nothing the site sends can point people elsewhere.
     static let page = URL(string: "https://koolshot.app/#get")!
-    static let home = URL(string: "https://koolshot.app")!
+    static let site = URL(string: "https://koolshot.app")!
+    /// What people are sent when koolShot is shared. The store edition has nothing to share until it has a page there.
+    static let home: URL? = Store.edition ? Store.page : site
     /// What goes out when someone shares koolShot: a line about it, and the link.
-    static let shareItems: [Any] = ["koolShot: a free Mac app for screenshots and screen recordings you can mark up right away.", home]
-    static func copyLink() { let p = NSPasteboard.general; p.clearContents(); p.setString(home.absoluteString, forType: .string) }
+    static let shareItems: [Any] = ["koolShot: a free Mac app for screenshots and screen recordings you can mark up right away."] + (home.map { [$0] } ?? [])
+    static func copyLink() { guard let home else { return }; let p = NSPasteboard.general; p.clearContents(); p.setString(home.absoluteString, forType: .string) }
     static let donate = URL(string: "https://koolshot.app/#donate")!
     struct Latest: Decodable, Equatable {
         let version: String
@@ -37,7 +39,7 @@ enum Updates {
 
     static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
     /// A copy from the Mac App Store is updated by the store, so it leaves this alone.
-    static var available: Bool { !(Bundle.main.appStoreReceiptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) }
+    static var available: Bool { !Store.edition && !(Bundle.main.appStoreReceiptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) }
     static var automatic: Bool { Prefs.defaults.object(forKey: "checkForUpdates") as? Bool ?? true }
 
     /// Compares the numbers part by part, so 1.10 is newer than 1.9. Anything that isn't a number counts as 0.
@@ -85,7 +87,7 @@ enum Updates {
             }
         }
     }
-    private static func say(_ title: String, _ text: String) {
+    static func say(_ title: String, _ text: String) {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = title; a.informativeText = text

@@ -645,10 +645,17 @@ extension NSColor {
 }
 
 /// The text in a picture, top to bottom. Runs on this Mac only.
+/// Reads text, the careful way if the Mac can. That way needs its neural engine, which now and then is busy or stuck; the simpler reader doesn't.
+func read(_ image: CGImage, _ request: VNRecognizeTextRequest) throws {
+    do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch {
+        request.recognitionLevel = .fast
+        try VNImageRequestHandler(cgImage: image).perform([request])
+    }
+}
 func recognizeText(in image: CGImage) throws -> String {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.automaticallyDetectsLanguage = true
-    try VNImageRequestHandler(cgImage: image).perform([request])
+    try read(image, request)
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
 }

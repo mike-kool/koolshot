@@ -113,6 +113,8 @@ private final class PinView: NSImageView {
 struct EditorToolbar: View {
     static let height: CGFloat = 84
     @ObservedObject var model: EditorModel
+    @ObservedObject private var prefs = ToolbarPrefs.shared
+    private var theme: ToolbarTheme { prefs.theme }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -123,7 +125,7 @@ struct EditorToolbar: View {
                 if model.clip == nil { DragOut(model: model).frame(width: 30, height: 28) }
                 gap
                 // Zooming in is for recordings.
-                ForEach(Tool.buttons.filter { $0 != .zoom || model.clip != nil }, id: \.self) { t in
+                ForEach(prefs.tools(video: model.clip != nil), id: \.self) { t in
                     Button { model.tool = t } label: { icon(t.symbol, on: model.tool == t) }
                         .help("\(t.title) (\(t.key.uppercased()))").accessibilityLabel(t.title)
                 }
@@ -223,22 +225,21 @@ struct EditorToolbar: View {
                     Button { model.onCopy() } label: {
                         Label(model.status == "Copied" ? "Copied" : "Copy", systemImage: model.status == "Copied" ? "checkmark" : "doc.on.doc").frame(minWidth: 68)
                     }.buttonStyle(.bordered).help("Copy to the clipboard, with any markup, to paste anywhere (⌘C)")
-                    Button("Save") { model.onSave() }.buttonStyle(.borderedProminent).help("Save with markup (⌘S)")
+                    Button("Save") { model.onSave() }.buttonStyle(.borderedProminent).tint(theme.accent).help("Save with markup (⌘S)")
                 }
             }.frame(height: 39)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .frame(height: Self.height)
-        .background(.bar)
+        .foregroundStyle(theme.ink)
+        .background(theme.backdrop)
+        .overlay(alignment: .bottom) { if theme.glow { LinearGradient(colors: theme.on, startPoint: .leading, endPoint: .trailing).frame(height: 1.5).opacity(0.8) } }
+        .environment(\.colorScheme, theme.dark.map { $0 ? .dark : .light } ?? scheme)
     }
+    @Environment(\.colorScheme) private var scheme
     private var gap: some View { Divider().frame(height: 22).padding(.horizontal, 6) }
-    private func icon(_ name: String, on: Bool = false) -> some View {
-        Image(systemName: name).font(.system(size: 14, weight: .medium)).frame(width: 30, height: 28)
-            .foregroundStyle(on ? Color.white : Color.primary)
-            .background(on ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
-    }
+    private func icon(_ name: String, on: Bool = false) -> some View { theme.face(name, on: on, prefs: prefs) }
 }
 
 /// The Logo button: pick one of your saved pictures to put on this capture.
@@ -263,17 +264,22 @@ struct LogoMenu: View {
 }
 
 final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
+    private var themeWatch: AnyCancellable?
+    /// The whole editor follows the toolbar's theme: light or dark, and the color around the picture.
+    func applyTheme() {
+        let t = ToolbarPrefs.shared.theme
+        window?.appearance = t.dark.map { NSAppearance(named: $0 ? .darkAqua : .aqua) } ?? nil
+        scroll.backgroundColor = t.canvas ?? .underPageBackgroundColor
+    }
     let model: EditorModel
     let canvas: CanvasView
     private let scroll = NSScrollView()
     var onClose: (EditorWindowController) -> Void = { _ in }
     /// A narration was made for this recording: the sound file, and how many lines didn't fit.
-    var onNarrated: (EditorWindowController, URL, Int) -> Void = { _, _, _ in }
+    var onNarrated: (EditorWindowController, [(AddedSound, URL)], Int) -> Void = { _, _, _ in }
     private(set) var narration: NarrationJob?
     /// Where this screenshot is kept among the recent captures, if it is.
     var recent: URL?
-    /// What an AI tool calls this capture.
-    var handle = ""
     var onAddCapture: (EditorWindowController) -> Void = { _ in }
 
     let timeline: TimelineView?
@@ -308,7 +314,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         scroll.documentView = canvas
         scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
         scroll.allowsMagnification = true; scroll.minMagnification = 0.1; scroll.maxMagnification = 8
-        scroll.backgroundColor = .underPageBackgroundColor
+        applyTheme()
+        themeWatch = ToolbarPrefs.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.applyTheme() } }
         let side = NSHostingView(rootView: LayersPanel(model: model))
         side.clipsToBounds = true
         layers = side
@@ -445,15 +452,15 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
         clip.pause(); canvas.commitText()
         let job = NarrationJob(asset: clip.asset, marks: model.state.marks, kept: model.kept, cuts: model.cuts, duration: clip.duration)
-        let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: NarrationView.height), styleMask: [.titled], backing: .buffered, defer: false)
         sheet.contentView = NSHostingView(rootView: NarrationView(job: job))
         job.onClose = { [weak self, weak sheet] in job.stop(); if let sheet { window.endSheet(sheet) }; self?.narration = nil }
-        job.onDone = { [weak self, weak sheet] url, dropped in
+        job.onDone = { [weak self, weak sheet] sounds, dropped in
             if let sheet { window.endSheet(sheet) }
             guard let self else { return }
             narration = nil
             model.status = "Adding the narration…"
-            onNarrated(self, url, dropped)
+            onNarrated(self, sounds, dropped)
         }
         narration = job
         window.beginSheet(sheet)
@@ -600,32 +607,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         guard let data = jpeg ? model.picture?.jpeg(scale: model.scale) : model.png else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: url)
         model.exported("Saved \(url.lastPathComponent)")
-    }
-
-    /// Saving asked for by an AI tool: into the save folder, with no questions asked.
-    func saveQuietly(format: String?, name: String?, into place: URL? = nil) async throws -> URL {
-        typealias Problem = ControlTools.Problem
-        canvas.commitText()
-        let video = model.clip != nil, folder = place ?? Prefs.folder(video: video).url, f = (format ?? "").lowercased()
-        guard (video ? ["", "mp4", "mov", "gif"] : ["", "png", "jpg", "jpeg"]).contains(f) else {
-            throw Problem(video ? "A recording saves as mp4, mov or gif." : "A screenshot saves as png or jpg.")
-        }
-        let kind = video ? (f.isEmpty ? VideoFormat.standard : VideoFormat(rawValue: f) ?? .mp4) : .mp4
-        let ext = video ? kind.ext : f.isEmpty ? (Prefs.jpeg ? "jpg" : "png") : f == "jpeg" ? "jpg" : f
-        // A name only: never a path out of the folder.
-        var base = (name ?? "").components(separatedBy: CharacterSet(charactersIn: "/:\\\0\n\r")).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        while base.hasPrefix(".") || base.hasPrefix(" ") { base.removeFirst() }
-        if base.isEmpty { base = Self.fileName(video: video) }
-        base = String(base.prefix(120))
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var url = folder.appendingPathComponent(base + "." + ext), n = 2
-        while FileManager.default.fileExists(atPath: url.path) { url = folder.appendingPathComponent("\(base) \(n).\(ext)"); n += 1 }
-        guard video else { try write(to: url); return url }
-        guard !saving else { throw Problem("It's already being saved.") }
-        let p = plan(Optimize.standard, Optimize.megabytes, kind)
-        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in saveVideo(to: url, plan: p) { c.resume(returning: $0) } }
-        guard ok else { throw Problem("The video couldn't be saved.") }
-        return url
     }
 
     /// Draws the marks into the video. It's written elsewhere first, so a half-finished file never turns up in the folder.

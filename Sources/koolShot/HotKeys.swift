@@ -35,12 +35,12 @@ struct HotKey: Codable, Equatable {
 }
 
 enum CaptureAction: UInt32, CaseIterable {
-    case area = 1, screen = 2, record = 3, again = 4, scroll = 5
+    case area = 1, screen = 2, record = 3, again = 4
     /// In the order shown.
-    static let allCases: [CaptureAction] = [.area, .again, .screen, .scroll, .record]
-    var title: String { ["Capture area or window", "Capture whole screen", "Record screen", "Same area again", "Scrolling capture"][Int(rawValue) - 1] }
+    static let allCases: [CaptureAction] = [.area, .again, .screen, .record]
+    var title: String { ["Capture area or window", "Capture whole screen", "Record screen", "Same area again"][Int(rawValue) - 1] }
     var standard: HotKey {
-        let (key, label) = [(kVK_ANSI_4, "4"), (kVK_ANSI_3, "3"), (kVK_ANSI_5, "5"), (kVK_ANSI_6, "6"), (kVK_ANSI_7, "7")][Int(rawValue) - 1]
+        let (key, label) = [(kVK_ANSI_4, "4"), (kVK_ANSI_3, "3"), (kVK_ANSI_5, "5"), (kVK_ANSI_6, "6")][Int(rawValue) - 1]
         return HotKey(keyCode: UInt32(key), modifiers: UInt32(controlKey | shiftKey), label: label)
     }
 }

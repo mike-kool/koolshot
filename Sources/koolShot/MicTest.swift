@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AVFoundation
 
 /// Measures how much of a 1000 Hz tone from the speakers reaches the microphone, with and without echo cancelling.
@@ -42,3 +43,4 @@ enum MicTest {
         return 0
     }
 }
+#endif

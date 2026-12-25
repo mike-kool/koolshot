@@ -11,7 +11,7 @@ enum NarrationPrefs {
     static let terms = """
     1. It's optional. koolShot works without AI narration, and it stays off until you turn it on here.
 
-    2. What is sent. When you press Write Script, koolShot sends the script service you chose (Anthropic, Google, OpenAI, DeepSeek or another you name): the text it can read on screen in that recording, a list of what you drew and when, and what you typed about the video. When you press Make Voice, it sends the script to ElevenLabs. The video itself and your own sound are not sent.
+    2. What is sent. When you press Write Script, koolShot sends the script service you chose (Anthropic, Google, OpenAI, DeepSeek or another you name): the text it can read on screen in that recording, a list of what you drew and when, and what you typed about the video. When you press Make Voice, it sends the script to ElevenLabs, and, if you chose them, the descriptions of the music and sound effects to make. The video itself and your own sound are not sent.
 
     3. Who receives it. Those companies do, under their own terms and privacy policies. koolShot's maker never receives your recording, your script or your keys.
 
@@ -19,7 +19,7 @@ enum NarrationPrefs {
 
     5. Look before you send. Don't use AI narration on a recording that shows passwords, customer data or anything you aren't allowed to share. Blur it first, or leave this off.
 
-    6. Check what comes back. Scripts and voices are made by AI and can be wrong. You are responsible for what you publish, and for having the right to use the voice you choose.
+    6. Check what comes back. Scripts and voices are made by AI and can be wrong. You are responsible for what you publish, and for having the right to use the voice and any music you choose.
 
     7. No promises. AI narration is provided as it is, with no warranty.
     """
@@ -76,7 +76,8 @@ enum Secrets {
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return String(data: d, encoding: .utf8)
     }
-    static func has(_ k: Key) -> Bool { !(get(k) ?? "").isEmpty }
+    /// Only looks whether it's there; the key itself isn't read. An empty one is never saved.
+    static func has(_ k: Key) -> Bool { SecItemCopyMatching(query(k) as CFDictionary, nil) == errSecSuccess }
     /// An empty value removes it. Returns whether it worked.
     @discardableResult static func set(_ value: String, for k: Key) -> Bool {
         SecItemDelete(query(k) as CFDictionary)
@@ -99,9 +100,11 @@ enum Narrator {
     /// Words spoken per second, for fitting a script to a video.
     static let pace = 2.5
     /// Swapped in checks, so nothing is ever sent.
-    nonisolated(unsafe) static var send: (URLRequest) async throws -> (Data, Int) = { r in
+    /// The last part is what ElevenLabs says the request cost, in credits.
+    nonisolated(unsafe) static var send: (URLRequest) async throws -> (Data, Int, Int?) = { r in
         let (d, resp) = try await URLSession.shared.data(for: r)
-        return (d, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        let h = resp as? HTTPURLResponse
+        return (d, h?.statusCode ?? 0, h?.value(forHTTPHeaderField: "character-cost").flatMap(Double.init).map { Int($0.rounded(.up)) })
     }
 
     /// Where a script request goes. Only a secure web address is used.
@@ -116,13 +119,14 @@ enum Narrator {
             return URL(string: u.absoluteString + "/models/\(model):generateContent")
         }
     }
-    private static func answer(_ r: URLRequest, from who: String) async throws -> Data {
-        let (data, code) = try await send(r)
+    private static func answer(_ r: URLRequest, from who: String) async throws -> Data { try await costed(r, from: who).0 }
+    private static func costed(_ r: URLRequest, from who: String) async throws -> (Data, Int?) {
+        let (data, code, cost) = try await send(r)
         guard (200..<300).contains(code) else {
             let said = String(data: data.prefix(300), encoding: .utf8) ?? ""
             throw Problem(code == 401 || code == 403 ? "\(who) didn't accept the key. Check it in Settings, under AI Narration." : code == 429 ? "\(who) says you've reached your limit. Check your plan or credits there." : "\(who) answered with an error (\(code)). \(said)")
         }
-        return data
+        return (data, cost)
     }
 
     // MARK: What happens in the recording
@@ -175,18 +179,18 @@ enum Narrator {
     // MARK: The script
 
     /// What the script service is told: how to answer, and what the video is.
-    static func prompts(intent: String, notes: String, length: Double) -> (system: String, user: String) {
+    static func prompts(intent: String, notes: String, length: Double, extra: String = "") -> (system: String, user: String) {
         ("""
         You write the voiceover for a screen recording. Answer with JSON only, in this shape: {"lines":[{"start":0,"text":"..."}]}
         "start" is the second of the video at which a line begins. Rules: spoken at about \(pace) words a second, each line must be finished before the next one starts; nothing may run past \(Int(length)) seconds; leave pauses where nothing needs saying; plain sentences to be spoken aloud, with no markup, headings or stage directions; say what is being shown and why it matters, and don't read the screen out word for word.
-        """, "What this video is for:\n\(intent)\n\nIt is \(Int(length.rounded())) seconds long. What happens in it:\n\(notes.isEmpty ? "(nothing could be read on screen)" : notes)")
+        """ + extra, "What this video is for:\n\(intent)\n\nIt is \(Int(length.rounded())) seconds long. What happens in it:\n\(notes.isEmpty ? "(nothing could be read on screen)" : notes)")
     }
-    static func scriptRequest(to url: URL, _ kind: NarrationPrefs.Provider.Kind = .chat, key: String, model: String, intent: String, notes: String, length: Double, json: Bool) -> URLRequest {
+    static func scriptRequest(to url: URL, _ kind: NarrationPrefs.Provider.Kind = .chat, key: String, model: String, intent: String, notes: String, length: Double, json: Bool, extra: String = "") -> URLRequest {
         // The newest models think before they answer, so they're given time.
         var r = URLRequest(url: url, timeoutInterval: 300)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (system, user) = prompts(intent: intent, notes: notes, length: length)
+        let (system, user) = prompts(intent: intent, notes: notes, length: length, extra: extra)
         var body: [String: Any]
         switch kind {
         case .chat:
@@ -227,8 +231,9 @@ enum Narrator {
         return r
     }
     /// Asks that question. It comes back without an error only if the service took the key and the model.
-    static func connect(url: URL, _ kind: NarrationPrefs.Provider.Kind = .chat, from who: String = "The script service", key: String, model: String) async throws {
-        _ = try await answer(connectRequest(to: url, kind, key: key, model: model), from: who)
+    static func connect(url: URL, _ kind: NarrationPrefs.Provider.Kind = .chat, from who: String = "The script service", key: String, model: String, used: @MainActor (Tokens) -> Void = { _ in }) async throws {
+        let data = try await answer(connectRequest(to: url, kind, key: key, model: model), from: who)
+        if let t = Tokens(in: data, kind) { await used(t) }
     }
     /// The words in a service's answer, whichever service it was.
     static func content(of data: Data, _ kind: NarrationPrefs.Provider.Kind, from who: String) throws -> String {
@@ -268,9 +273,12 @@ enum Narrator {
     }
     /// About how long a line takes to say.
     static func spoken(_ text: String) -> Double { Double(text.split(whereSeparator: { $0 == " " || $0 == "\n" }).count) / pace }
-    static func write(intent: String, notes: String, length: Double, url: URL, _ kind: NarrationPrefs.Provider.Kind = .chat, from who: String = "The script service", key: String, model: String, json: Bool) async throws -> [Line] {
-        let data = try await answer(scriptRequest(to: url, kind, key: key, model: model, intent: intent, notes: notes, length: length, json: json), from: who)
-        return try lines(from: content(of: data, kind, from: who), length: length)
+    static func write(intent: String, notes: String, length: Double, url: URL, _ kind: NarrationPrefs.Provider.Kind = .chat, from who: String = "The script service", key: String, model: String, json: Bool, music: Bool = false, effects: Bool = false, used: @MainActor (Tokens) -> Void = { _ in }) async throws -> (lines: [Line], music: String?, effects: [Effect]) {
+        let data = try await answer(scriptRequest(to: url, kind, key: key, model: model, intent: intent, notes: notes, length: length, json: json, extra: extraPrompt(music: music, effects: effects)), from: who)
+        // Counted before the script is read: the service charges for an answer that turns out to be no use, too.
+        if let t = Tokens(in: data, kind) { await used(t) }
+        let said = try content(of: data, kind, from: who), more = extras(from: said, length: length)
+        return (try lines(from: said, length: length), music ? more.music : nil, effects ? more.effects : [])
     }
 
     // MARK: The voice
@@ -287,6 +295,18 @@ enum Narrator {
         return list.compactMap { v in (v["voice_id"] as? String).map {
             Voice(id: $0, name: (v["name"] as? String) ?? $0, sample: (v["preview_url"] as? String).flatMap { URL(string: $0) }.flatMap { $0.scheme == "https" && $0.host != nil ? $0 : nil })
         } }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+    }
+    static func balanceRequest(key: String) -> URLRequest {
+        var r = URLRequest(url: URL(string: voiceHost + "/user/subscription")!, timeoutInterval: 60)
+        r.setValue(key, forHTTPHeaderField: "xi-api-key")
+        return r
+    }
+    /// How many credits the account has left. A key can be allowed to speak but not to see this.
+    static func balance(key: String) async throws -> Balance {
+        let (data, code, _) = try await send(balanceRequest(key: key))
+        if code == 401 || code == 403 { throw Problem("This key isn't allowed to see your balance. To show it here, give the key access to read your user details in ElevenLabs. Narration works without it.") }
+        guard (200..<300).contains(code), let b = Balance(data) else { throw Problem("ElevenLabs' answer about your balance couldn't be read.") }
+        return b
     }
     static func speechRequest(_ text: String, voice: String, key: String) -> URLRequest? {
         // A voice ID is letters and digits. Anything else isn't put into an address.
@@ -315,14 +335,16 @@ enum Narrator {
 
     /// Speaks each line and lays them out as one sound file as long as the recording. Returns it with how many lines didn't fit.
     static func speak(_ lines: [Line], voice: String, key: String, kept: ClosedRange<Double>, cuts: [ClosedRange<Double>], duration: Double, into folder: URL,
-                      progress: @escaping @MainActor (Double) -> Void) async throws -> (file: URL, dropped: Int) {
+                      used: @MainActor (Int) -> Void = { _ in }, progress: @escaping @MainActor (Double) -> Void) async throws -> (file: URL, dropped: Int) {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         var parts: [(url: URL, start: Double, length: Double)] = []
         defer { parts.forEach { try? fm.removeItem(at: $0.url) } }
         for (i, l) in lines.enumerated() {
             guard let r = speechRequest(l.text, voice: voice, key: key) else { throw Problem("That voice ID doesn't look right. Check it in Settings, under AI Narration.") }
-            let data = try await answer(r, from: "ElevenLabs")
+            let (data, cost) = try await costed(r, from: "ElevenLabs")
+            // As each line comes back, so stopping halfway still counts what was spoken.
+            await used(cost ?? l.text.count)
             let kind = data.starts(with: Data("RIFF".utf8)) ? "wav" : data.starts(with: Data("caff".utf8)) ? "caf" : "mp3"
             let u = folder.appendingPathComponent("line-\(i)-\(UUID().uuidString).\(kind)")
             try data.write(to: u)
@@ -351,8 +373,8 @@ enum Narrator {
         return (out, dropped)
     }
 
-    /// A copy of the recording with the narration as one more sound of its own. The picture and the other sounds are copied as they are.
-    static func add(_ narration: URL, to recording: AVAsset, as out: URL) async throws {
+    /// A copy of the recording with the narration, and any music and effects, each as one more sound of its own. The picture and the other sounds are copied as they are.
+    static func add(_ added: [URL], to recording: AVAsset, as out: URL) async throws {
         let comp = AVMutableComposition(), length = try await recording.load(.duration)
         let all = CMTimeRange(start: .zero, duration: length)
         for t in try await recording.loadTracks(withMediaType: .video) + recording.loadTracks(withMediaType: .audio) {
@@ -360,9 +382,11 @@ enum Narrator {
             if t.mediaType == .video { to.preferredTransform = try await t.load(.preferredTransform) }
             try to.insertTimeRange(CMTimeRange(start: .zero, duration: min(length, try await t.load(.timeRange).duration)), of: t, at: .zero)
         }
-        let voice = AVURLAsset(url: narration)
-        guard let vt = try await voice.loadTracks(withMediaType: .audio).first, let to = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw CocoaError(.fileReadCorruptFile) }
-        try to.insertTimeRange(CMTimeRange(start: .zero, duration: min(length, try await voice.load(.duration))), of: vt, at: .zero)
+        for sound in added {
+            let a = AVURLAsset(url: sound)
+            guard let t = try await a.loadTracks(withMediaType: .audio).first, let to = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw CocoaError(.fileReadCorruptFile) }
+            try to.insertTimeRange(CMTimeRange(start: .zero, duration: min(length, try await a.load(.duration))), of: t, at: .zero)
+        }
         _ = all
         try? FileManager.default.removeItem(at: out)
         guard let session = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetPassthrough) else { throw CocoaError(.fileWriteUnknown) }

@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import SwiftUI
 
@@ -89,6 +90,53 @@ extension SelfTest {
         let page = NSHostingView(rootView: SettingsWindow.page(AnyView(LogoSettings()), 520)); page.frame = CGRect(x: 0, y: 0, width: 520, height: 520)
         page.layoutSubtreeIfNeeded(); page.display(); snapshot(page, output.appendingPathComponent("logo-settings.png"))
 
+        // The toolbar: its look, its size and its tools.
+        let tsuite = "koolShot.toolbartest.\(UUID().uuidString)", realBar = ToolbarPrefs.shared, bar = ToolbarPrefs(UserDefaults(suiteName: tsuite)!)
+        ToolbarPrefs.shared = bar
+        defer { ToolbarPrefs.shared = realBar; UserDefaults.standard.removePersistentDomain(forName: tsuite) }
+        check(bar.theme.id == "koolshot" && bar.size == 1 && bar.tools(video: true) == Tool.buttons && !bar.tools(video: false).contains(.zoom) && bar.isStandard && bar.preset == 0,
+              "the toolbar starts in koolShot's own colors with every tool showing")
+        bar.hidden = [.select, .splat, .ruler]
+        var moved2 = bar.order; moved2.removeAll { $0 == .text }; moved2.insert(.text, at: 1); bar.order = moved2
+        check(bar.tools(video: false).prefix(2) == [.select, .text] && !bar.tools(video: false).contains(.splat) && bar.tools(video: false).contains(.select) && bar.preset == nil && !bar.isStandard,
+              "tools can be hidden and moved, but never the pointer")
+        bar.use(1)
+        check(bar.tools(video: true) == ToolbarPrefs.presets[1].tools && bar.preset == 1 && Set(bar.order) == Set(Tool.buttons), "a preset shows just its tools, in its order")
+        bar.theme = ToolbarTheme.all[1]; bar.size = 2
+        let g = EditorWindowController(image: sample(), scale: 2, screen: nil)
+        check(g.window?.appearance?.name == .darkAqua && ToolbarPrefs(UserDefaults(suiteName: tsuite)!).theme.id == "neon", "the chosen look is remembered, and the whole editor follows it")
+        bar.theme = ToolbarTheme.all.first { $0.id == "paper" }!
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        check(g.window?.appearance?.name == .aqua, "an open editor changes its look right away")
+        bar.reset()
+        check(bar.isStandard && bar.theme == ToolbarTheme.standard, "Reset to Default puts the toolbar back")
+        g.window?.setFrame(CGRect(x: 0, y: 0, width: 1100, height: 420), display: true)
+        for t in ToolbarTheme.all {
+            bar.theme = t; bar.size = t.id == "neon" ? 2 : 1
+            g.model.tool = .arrow
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            g.window?.contentView?.layoutSubtreeIfNeeded(); g.window?.contentView?.display()
+            snapshot(g.window!.contentView!, output.appendingPathComponent("toolbar-\(t.id).png"))
+        }
+        bar.reset(); g.close()
+        let tp = NSHostingView(rootView: SettingsWindow.page(AnyView(ToolbarSettings()), 700)); tp.frame = CGRect(x: 0, y: 0, width: 520, height: 700)
+        tp.layoutSubtreeIfNeeded(); tp.display(); snapshot(tp, output.appendingPathComponent("toolbar-settings.png"))
+
+        // Crash reports.
+        let crashFile = folder.appendingPathComponent("crash.txt")
+        try? Data("koolShot 1.3.2 (11)\nmacOS 27.0.0, Apple silicon\nSlide: 0\nStopped by: a failed check (SIGTRAP)\nWhere:\n0 koolShot 0x1 thing + 4 /Users/somebody/x\n".utf8).write(to: crashFile)
+        let found = Crash.install(at: crashFile), after = (try? Data(contentsOf: crashFile))?.count
+        check(found?.hasPrefix("koolShot 1.3.2") == true && after == 0 && Crash.install(at: crashFile) == nil, "a crash leaves a report that's found once, the next time koolShot opens")
+        let rq = Crash.request(found ?? "")
+        let sent = String(data: rq.httpBody ?? Data(), encoding: .utf8) ?? ""
+        check(rq.httpMethod == "POST" && rq.url?.absoluteString == "https://koolshot.app/crash" && sent.contains("/Users/…/x") && !sent.contains("somebody") && Crash.request(String(repeating: "x", count: 50000)).httpBody!.count <= 16000,
+              "a report goes only to koolshot.app, with home folder names taken out, and never grows large")
+        check(Crash.head().hasPrefix("koolShot ") && Crash.head().contains("macOS ") && !Crash.head().contains(NSUserName()), "a report starts with the versions, and says nothing about who")
+        let ca = Crash.alert(found ?? "")
+        check(ca.buttons.map(\.title) == ["Send Report", "Don’t Send"] && ca.showsSuppressionButton && ((ca.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string.contains("SIGTRAP") == true,
+              "the question shows the whole report, and can be turned off")
+        ca.layout(); snapshot(ca.window.contentView!, output.appendingPathComponent("crash-ask.png"))
+
         // Help.
         let topics = Help.topics
         check(topics.count >= 20 && Set(topics.map(\.id)).count == topics.count && topics.allSatisfy { !$0.steps.isEmpty && $0.steps.allSatisfy { !$0.isEmpty } }, "Help has \(topics.count) topics, each with steps")
@@ -100,3 +148,4 @@ extension SelfTest {
         }
     }
 }
+#endif

@@ -171,7 +171,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         return CGRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height)
     }
 
-    func begin() {
+    private func begin() {
         guard let (px, r, screen, folder) = chosen else { return }
         held = nil
         // Locked in from here: the handles go, and "same area again" means this one.
@@ -245,7 +245,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
 
     /// Everything on the display except the Stop control and the outline.
     private func filter(for id: CGDirectDisplayID) async throws -> SCContentFilter {
-        let mine = Set((([border, pill, bubble] as [NSWindow?]).compactMap { $0 } + (live?.windows ?? [])).map { CGWindowID($0.windowNumber) })
+        let mine = Set((([border, pill, bubble] as [NSWindow?]).compactMap { $0 } + (live?.windows ?? [])).compactMap { CGWindowID(exactly: $0.windowNumber) })
         for tries in 0..<10 {
             let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let d = c.displays.first(where: { $0.displayID == id }) else { break }

@@ -46,8 +46,12 @@ enum Help {
             HelpTopic(id: "logo", group: "Marking up", symbol: "seal", title: "Add your logo",
                       steps: ["Click the Logo button in the editor (the seal) and choose Add Pictures… to save your logo. You can save as many pictures as you like.", "Pick one from the same menu to put it on the capture.", "Drag it anywhere. Drag a corner to make it bigger or smaller. On a recording it shows the whole time."],
                       tip: "To have a logo on every new capture, choose it in Settings under Logos, with the corner and size it starts at."),
-            HelpTopic(id: "scroll", group: "More captures", symbol: "arrow.up.and.down.text.horizontal", title: "Capture a long, scrolling page",
-                      steps: ["Press \(key(.scroll)) and drag over the part of the window that scrolls.", "Scroll slowly to the end. koolShot joins what it sees into one tall picture.", "Press \(key(.scroll)) again, or choose Finish Scrolling Capture in the menu bar."]),
+            HelpTopic(id: "toolbar", group: "Make it yours", symbol: "paintpalette", title: "Change the toolbar",
+                      steps: ["Open Settings and choose Toolbar.", "Pick a look: koolShot, Neon, Sunset, Aurora, Paper or Classic. The whole editor follows it. Choose compact, regular or large buttons.", "Switch off tools you never use, and move the rest with the arrows. Or start from a preset such as Essentials or Bug reports."],
+                      tip: "Reset to Default puts everything back. A hidden tool still works from its letter key."),
+            HelpTopic(id: "crash", group: "Make it yours", symbol: "ladybug", title: "Crash reports",
+                      steps: ["If koolShot ever quits unexpectedly, it asks the next time it opens whether to send a report.", "The whole report is shown before you decide: the koolShot and macOS versions, and where inside koolShot it stopped.", "Click Send Report or Don’t Send. Nothing is sent without your click."],
+                      tip: "Turn the question off in Settings under General."),
             HelpTopic(id: "recent", group: "More captures", symbol: "clock.arrow.circlepath", title: "Get back a capture you closed",
                       steps: ["Click the koolShot icon in the menu bar.", "Open Recent Captures and pick it. It comes back with its marks, ready to change."],
                       tip: "Turn this off, or clear the list, in Settings."),
@@ -55,7 +59,7 @@ enum Help {
                       steps: ["Click the pin in the editor.", "The picture floats above your other windows while you work. Drag it where you like.", "Double-click it, or press Esc, to put it away."]),
             HelpTopic(id: "record", group: "Recording", symbol: "record.circle", title: "Record the screen",
                       steps: ["Press \(key(.record)) and drag over the area to record.", "Adjust the area if you need to, then click Record. Turn the microphone or camera on or off beside it.", "Click Stop, or press \(key(.record)) again. The recording opens in the editor."],
-                      tip: "Choose the microphone, computer sound, and whether clicks and key presses show, in Settings under Recording."),
+                      tip: "Choose the microphone, computer sound, and whether \(Store.edition ? "clicks" : "clicks and key presses") show, in Settings under Recording."),
             HelpTopic(id: "draw-live", group: "Recording", symbol: "scribble", title: "Draw while you record",
                       steps: ["While recording, pick a tool from the small toolbar beside the area.", "Draw on the screen as you talk. Each drawing fades after a few seconds.", "Press Esc, or choose the pointer, to use your Mac normally again."],
                       tip: "Everything you drew is in the layers list afterwards, where you can change or remove it."),
@@ -69,17 +73,19 @@ enum Help {
             HelpTopic(id: "narrate", group: "AI", symbol: "waveform", title: "Have AI narrate a recording",
                       steps: ["In Settings under AI Narration, agree to the terms, turn it on, and add your own keys: one for the script, and one from ElevenLabs for the voice.", "Open a recording and click Narrate. Type what the video is for, or click the microphone and say it.", "Read the script, change any line, pick a voice and listen. Try another voice until you like it, then use it."],
                       tip: "Only what you type, the text on screen and your marks are sent to write the script. The video and your own sound are never sent."),
-            HelpTopic(id: "control", group: "AI", symbol: "wand.and.stars", title: "Let Claude or another AI tool drive koolShot",
-                      steps: ["In Settings under AI Control, turn on Let AI tools on this Mac control koolShot.", "Click Copy Command for Claude Code and paste it into Terminal. For other tools, copy the settings instead.", "Ask the tool in plain words: \"screenshot the Safari window, box the error, and save it as login-error\"."],
-                      tip: "It stays on your Mac: no account, no server online. Click New Token to cut every tool off."),
+            HelpTopic(id: "backing", group: "AI", symbol: "music.note.list", title: "Add music and sound effects to a narration",
+                      steps: ["Your ElevenLabs key needs access to Music and Sound Effects. Music also needs a paid ElevenLabs plan.", "Click Narrate, tick Suggest background music or Suggest sound effects, then click Write Script.", "Change the music's description or pick a style, or click My File… to use your own music. Change, move or remove any effect.", "Click Make Voice, then Play It All Together. Click Use This Narration to keep it.", "Voice, music and effects each get their own sound row under the video. Mute one, fade it, trim it or change how loud it is."],
+                      tip: "Music starts out quiet so the voice stays clear. Choose what's ticked to begin with in Settings under AI Narration."),
+            HelpTopic(id: "usage", group: "AI", symbol: "gauge.with.dots.needle.33percent", title: "See what AI narration has used",
+                      steps: ["While you make a narration, the tokens and ElevenLabs credits it has used so far are shown under the script.", "In Settings under AI Narration, Used This Month adds them up for each service.", "Click Check Balance to see how many ElevenLabs credits you have left. Asking is free."],
+                      tip: "These are the services' own counts. If the balance can't be shown, give your ElevenLabs key access to read your user details."),
             HelpTopic(id: "keys", group: "Shortcuts", symbol: "keyboard", title: "Hotkeys",
                       steps: CaptureAction.allCases.map { "\(key($0))  \($0.title)" },
                       tip: "Change them in Settings under Hotkeys."),
             HelpTopic(id: "editor-keys", group: "Shortcuts", symbol: "command", title: "In the editor",
                       steps: ["⌘S Save   ⇧⌘S Save As   ⌥⌘S Save Project", "⌘C Copy   ⌘V Paste a picture   ⌘D Duplicate a mark", "⌘Z Undo   ⇧⌘Z Redo   Delete removes a mark", "⌘= Zoom in   ⌘- Zoom out   ⌘0 Actual size   ⌘9 Fit", "V pointer, A arrow, L line, R rectangle, O oval, P pen, H highlighter, T text, N number, B blur, S spotlight, M magnifier, U ruler, X splat, C crop"]),
         ]
-        if !NarrationFeature.included { t.removeAll { $0.id == "narrate" } }
-        if !ControlFeature.included { t.removeAll { $0.id == "control" } }
+        if !NarrationFeature.included { t.removeAll { ["narrate", "backing", "usage"].contains($0.id) } }
         return t
     }
     static func make(onTour: @escaping () -> Void, onSettings: @escaping () -> Void, opening: String? = nil) -> NSWindow {
@@ -163,6 +169,8 @@ struct HelpView: View {
                     Button("Show the Tour") { onTour() }
                     Button("Open Settings") { onSettings() }
                     Spacer()
+                    Link("Privacy Policy", destination: Store.privacy).font(.system(size: 11))
+                    Link("Support", destination: Store.support).font(.system(size: 11))
                     Text("koolShot \(Updates.current)").font(.system(size: 11)).foregroundStyle(.secondary)
                 }.padding(12)
             }

@@ -52,7 +52,7 @@ enum Prefs {
     /// Whether the drawing tools float beside a recording while it's made, and how long each drawing stays.
     /// Whether clicks and key presses are shown in a recording, and which keys.
     static var showClicks: Bool { defaults.bool(forKey: "recordClicks") }
-    static var showKeys: Bool { defaults.bool(forKey: "recordKeys") }
+    static var showKeys: Bool { !Store.edition && defaults.bool(forKey: "recordKeys") }
     static var keysShown: KeyText.Show { KeyText.Show(rawValue: defaults.integer(forKey: "recordKeysShown")) ?? .shortcuts }
     static var drawWhileRecording: Bool { defaults.object(forKey: "recordDraw") as? Bool ?? true }
     static var drawingStays: Double { let s = defaults.double(forKey: "recordDrawStay"); return s >= 1 ? min(s, 60) : 5 }
@@ -69,11 +69,10 @@ enum SettingsWindow {
     static let size = CGSize(width: 520, height: 400), tall: CGFloat = 780
     static let tabs: [(title: String, symbol: String, view: AnyView)] = [
         ("General", "gearshape", AnyView(GeneralSettings())), ("Screenshots", "camera.viewfinder", AnyView(ScreenshotSettings())),
-        ("Recording", "record.circle", AnyView(RecordingSettings())), ("Camera", "video", AnyView(CameraSettings())), ("Logos", "seal", AnyView(LogoSettings())), ("Sizes", "aspectratio", AnyView(SizeSettings())),
+        ("Recording", "record.circle", AnyView(RecordingSettings())), ("Camera", "video", AnyView(CameraSettings())), ("Toolbar", "paintpalette", AnyView(ToolbarSettings())), ("Logos", "seal", AnyView(LogoSettings())), ("Sizes", "aspectratio", AnyView(SizeSettings())),
         ("Hotkeys", "keyboard", AnyView(HotKeySettings()))]
         + (NarrationFeature.included ? [("AI Narration", "waveform.badge.exclamationmark", AnyView(NarrationSettings()))] : [])
-        + (ControlFeature.included ? [("AI Control", "wand.and.stars", AnyView(ControlSettings()))] : [])
-    static func height(_ tab: Int) -> CGFloat { tabs[tab].title == "Recording" ? tall : tabs[tab].title == "Camera" ? 440 : tabs[tab].title == "General" ? 620 : tabs[tab].title == "Screenshots" ? 600 : tabs[tab].title == "AI Narration" ? 640 : tabs[tab].title == "AI Control" ? 520 : tabs[tab].title == "Logos" ? 520 : size.height }
+    static func height(_ tab: Int) -> CGFloat { tabs[tab].title == "Recording" ? tall : tabs[tab].title == "Camera" ? 440 : tabs[tab].title == "General" ? 620 : tabs[tab].title == "Screenshots" ? 600 : tabs[tab].title == "AI Narration" ? 640 : tabs[tab].title == "Logos" ? 520 : tabs[tab].title == "Toolbar" ? 700 : size.height }
     static func page(_ v: AnyView, _ height: CGFloat) -> some View { v.formStyle(.grouped).frame(width: size.width, height: height) }
 
     /// Makes the window fit whichever tab is open.
@@ -117,6 +116,7 @@ private struct GeneralSettings: View {
     @AppStorage("closeAfterCopying", store: Prefs.defaults) private var closeAfterCopying = false
     @AppStorage("adjustArea", store: Prefs.defaults) private var adjustArea = false
     @AppStorage("checkForUpdates", store: Prefs.defaults) private var checkForUpdates = true
+    @AppStorage("crashAsk", store: Prefs.defaults) private var crashAsk = true
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
 
@@ -145,6 +145,7 @@ private struct GeneralSettings: View {
                     Text("koolShot asks koolshot.pages.dev for the newest version number. Nothing about you or your Mac is sent, and nothing is downloaded until you choose to.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            Section("If koolShot quits unexpectedly") { Toggle("Ask to send a crash report", isOn: $crashAsk) }
         }
     }
 }
@@ -263,11 +264,13 @@ private struct RecordingSettings: View {
             }
             Section {
                 Toggle("Show a ring where I click", isOn: $clicks)
+                #if !STORE
                 // macOS has to allow it first, and asks the first time.
                 Toggle("Show the keys I press", isOn: Binding(get: { keys }, set: { on in keys = on; if on, !TapOverlay.mayWatchKeys { CGRequestListenEventAccess() } }))
                 Picker("Which keys", selection: $keysShown) { Text("Shortcuts only").tag(0); Text("Everything I type").tag(1) }.disabled(!keys)
-            } header: { Text("Clicks and keys") } footer: {
-                Text(keys && !TapOverlay.mayWatchKeys
+                #endif
+            } header: { Text(Store.edition ? "Clicks" : "Clicks and keys") } footer: {
+                Text(Store.edition ? "Rings are drawn into the recording itself." : keys && !TapOverlay.mayWatchKeys
                      ? "Keys can't be shown yet. Allow koolShot under System Settings › Privacy & Security › Input Monitoring, then open koolShot again."
                      : "These are drawn into the recording itself. Keys are only watched while you record, and never while a password is being typed.")
                     .font(.caption).foregroundStyle(keys && !TapOverlay.mayWatchKeys ? Color.red : Color.secondary)

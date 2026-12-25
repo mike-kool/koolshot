@@ -48,9 +48,7 @@ final class CaptureController {
     var onCancel: () -> Void = {}
     /// An area chosen for recording, in points from the top left of its screen.
     var onRecord: (CGRect, NSScreen) -> Void = { _, _ in }
-    /// An area chosen for a scrolling capture, the same way.
-    var onScroll: (CGRect, NSScreen) -> Void = { _, _ in }
-    private var recording = false, scrolling = false
+    private var recording = false
     /// Stands in for the real screen in tests.
     var fakeScreens: (() async -> [FrozenDisplay])?
 
@@ -65,7 +63,7 @@ final class CaptureController {
         Trace.begin(action.title)
         guard CGPreflightScreenCaptureAccess() else { onCancel(); askForPermission(); return }
         if action == .again, let last = LastArea.saved, last.place != nil { captureAgain(last); return }
-        if action != .screen { selectArea(recording: action == .record || action == .scroll, scrolling: action == .scroll); return }
+        if action != .screen { selectArea(recording: action == .record); return }
         busy = true
         Task {
             do {
@@ -90,7 +88,7 @@ final class CaptureController {
                 var shot: FrozenDisplay?
                 if let fakeScreens { shot = await fakeScreens().first { $0.id == last.display } } else {
                     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                    let own = Set(NSApp.windows.filter { $0.isVisible && !($0 is PinPanel) }.map { CGWindowID($0.windowNumber) })
+                    let own = Set(NSApp.windows.filter { $0.isVisible && !($0 is PinPanel) }.compactMap { CGWindowID(exactly: $0.windowNumber) })
                     try await freeze(content, only: last.display, without: own) { shot = $0 }
                 }
                 busy = false
@@ -101,9 +99,9 @@ final class CaptureController {
 
     /// Takes over the mouse at once and photographs the screen behind the scenes,
     /// so a drag that begins right after the hotkey is never lost.
-    func selectArea(recording: Bool = false, scrolling: Bool = false) {
+    func selectArea(recording: Bool = false) {
         busy = true
-        self.recording = recording; self.scrolling = scrolling
+        self.recording = recording
         session += 1
         let mine = session
         let windows = Self.windowsOnScreen()
@@ -113,7 +111,7 @@ final class CaptureController {
         if let last = LastArea.saved, last.place != nil {
             overlays.forEach { $0.overlay.onLast = { [weak self] in self?.selected(last.display, .area(last.rect)) } }
         }
-        overlays.forEach { $0.overlay.scrolling = scrolling; $0.orderFrontRegardless() }
+        overlays.forEach { $0.orderFrontRegardless() }
         let mouse = NSEvent.mouseLocation
         (overlays.first { NSMouseInRect(mouse, $0.frame, false) } ?? overlays.first)?.makeKey()
         KCursor.shared.set()
@@ -136,7 +134,7 @@ final class CaptureController {
             }
         }
         if recording { return } // the live screen stays in view
-        let own = Set(overlays.map { CGWindowID($0.windowNumber) })
+        let own = Set(overlays.compactMap { CGWindowID(exactly: $0.windowNumber) })
         let ready: (FrozenDisplay) -> Void = { [weak self] d in
             guard let self, self.session == mine, self.busy else { return }
             self.frozen[d.id] = d
@@ -200,9 +198,8 @@ final class CaptureController {
             if !r.isEmpty { spot = r; LastArea.saved = LastArea(rect: r, display: id, screen: whole.size) }
         }
         if recording {
-            let scroll = scrolling
             finish()
-            if let screen, let spot { if scroll { onScroll(spot, screen) } else { onRecord(spot, screen) } } else { onCancel() }
+            if let screen, let spot { onRecord(spot, screen) } else { onCancel() }
             return
         }
         if let d = frozen[id] { deliver(d, sel) } else { waiting = (id, sel) }
@@ -214,34 +211,6 @@ final class CaptureController {
         onCancel()
         NSApp.activate(ignoringOtherApps: true)
         NSAlert(error: error).runModal()
-    }
-
-    /// A capture asked for by an AI tool: nothing to select, and koolShot's own windows are left out.
-    func take(display: CGDirectDisplayID?, area: CGRect?, window: CGWindowID?) async throws -> Shot {
-        typealias Problem = ControlTools.Problem
-        func part(_ d: FrozenDisplay) throws -> Shot {
-            guard let r = area else { return Shot(image: d.image, scale: d.scale, screen: d.screen) }
-            guard let img = Self.crop(d.image, points: r, scale: d.scale) else { throw Problem("That area is off the screen.") }
-            return Shot(image: img, scale: d.scale, screen: d.screen)
-        }
-        if let fakeScreens {
-            guard let d = await fakeScreens().first(where: { display == nil || $0.id == display }) else { throw Problem("That screen wasn't found.") }
-            return try part(d)
-        }
-        guard CGPreflightScreenCaptureAccess() else {
-            throw Problem("koolShot isn't allowed to record the screen yet. Ask the person to take one screenshot in koolShot by hand and allow it in System Settings, under Privacy & Security, Screen & System Audio Recording.")
-        }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        if let window {
-            guard let w = content.windows.first(where: { $0.windowID == window }) else { throw Problem("There's no window \(window) on screen. list_windows shows the ones there are.") }
-            let filter = SCContentFilter(desktopIndependentWindow: w)
-            return Shot(image: try await Self.grab(filter), scale: CGFloat(filter.pointPixelScale), screen: NSScreen.main)
-        }
-        let own = Set(NSApp.windows.filter { $0.isVisible && !($0 is PinPanel) }.map { CGWindowID($0.windowNumber) })
-        var shot: FrozenDisplay?
-        try await freeze(content, only: display ?? CGMainDisplayID(), without: own) { shot = $0 }
-        guard let shot else { throw Problem("That screen couldn't be captured.") }
-        return try part(shot)
     }
 
     private func freeze(_ content: SCShareableContent, only: CGDirectDisplayID?, without own: Set<CGWindowID> = [],
@@ -318,7 +287,7 @@ final class CaptureController {
         frozen = [:]
         content = nil
         waiting = nil
-        recording = false; scrolling = false
+        recording = false
         previousApp = nil
         busy = false
         NSCursor.arrow.set()
@@ -398,8 +367,6 @@ final class OverlayView: NSView {
     private var firstDown = CGPoint.zero
 
     private let recording: Bool
-    /// Choosing the part of the screen for a scrolling capture, which is picked from the live screen as a recording's is.
-    var scrolling = false { didSet { refresh() } }
     private var pointer: CGPoint?
     private var shape: CGSize? { SavedSizes.shared.current.shape }
     /// With a set size, the box that a click would capture.
@@ -470,7 +437,6 @@ final class OverlayView: NSView {
             hint.setFrameOrigin(CGPoint(x: (full.midX - hint.frame.width / 2).rounded(), y: b.minY < 110 && b.maxY < full.maxY - 120 ? full.maxY - 100 : 60))
         } else if area == nil {
             let how = shape != nil ? "Click to \(recording ? "choose" : "capture") this box, or drag to choose how much fits in it."
-                : scrolling ? "Drag over the part that scrolls, or click a window. Then scroll down."
                 : recording ? "Drag over what you want to record, or click a window.  Return records the whole screen." : "Drag over an area, or click a window."
             hint.text = "\(how)     Size: \(SavedSizes.shared.current.title)   ← → to change\(onLast == nil ? "" : "     R: same area again")"
             hint.setFrameOrigin(CGPoint(x: (full.midX - hint.frame.width / 2).rounded(), y: 60))

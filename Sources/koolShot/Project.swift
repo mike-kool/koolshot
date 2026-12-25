@@ -81,7 +81,7 @@ enum Project {
             if let recording {
                 // The ending of the name says which sounds are in it.
                 let name = recording.deletingPathExtension().lastPathComponent
-                media = "recording" + (["-both", "-microphone", "-computer"].first { name.hasSuffix($0) } ?? "") + "." + recording.pathExtension
+                media = "recording" + AddedSound.endings(of: name) + "." + recording.pathExtension
                 let to = folder.appendingPathComponent(media)
                 // A big recording on another disk takes a while; on the same disk it takes no room and no time.
                 try await Task.detached { try FileManager.default.copyItem(at: recording, to: to) }.value

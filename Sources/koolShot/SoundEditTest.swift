@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -93,3 +94,4 @@ extension SelfTest {
         check(ok == true && waitFor { try await AVURLAsset(url: silent).loadTracks(withMediaType: .audio).isEmpty } == true, "both can be muted")
     }
 }
+#endif

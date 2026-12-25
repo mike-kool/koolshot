@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 import SwiftUI
@@ -56,7 +57,10 @@ extension SelfTest {
 
         // Random speckle is the hardest thing there is to squeeze, so it shows whether the limit really holds.
         let noise = output.appendingPathComponent("noise.mp4")
-        _ = waitFor { () -> Bool in try await speckle(noise); return true }
+        // Slow when the Intel half runs translated on an Apple silicon Mac.
+        let began = Date()
+        let ready = waitFor(180) { () -> Bool in try await speckle(noise); return true }
+        print("      made the hardest case in \(Int(Date().timeIntervalSince(began))) s, \(ready == true)")
         let r = make(.limit, 1, noisy: noise)
         print("      hardest case with a 1 MB limit: \((r?.bytes ?? 0) / 1000) KB")
         check(r.map { $0.bytes <= 1_000_000 && $0.bytes > 150_000 } == true, "the size limit holds even for the hardest video")
@@ -97,3 +101,4 @@ extension SelfTest {
         await writer.finishWriting()
     }
 }
+#endif

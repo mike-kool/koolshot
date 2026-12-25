@@ -3,45 +3,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ControlHost {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let capture = CaptureController()
     private let recorder = Recorder()
-    private let scroller = ScrollCapture()
     private let countdown = Countdown()
     private var editors: [EditorWindowController] = []
     private var settings: NSWindow?, welcome: NSWindow?, help: NSWindow?
     private var sizeWindow: NSWindow?
     private var addingTo: EditorWindowController?
-    private var handles = 0
-
-    // What an AI tool may do through the control channel: the same things as the menu, without the selection screen.
-    var controlEditors: [EditorWindowController] { editors }
-    var controlPhase: Recorder.Phase { recorder.phase }
-    func controlShot(display: CGDirectDisplayID?, area: CGRect?, window: CGWindowID?) async throws -> EditorWindowController {
-        open(try await capture.take(display: display, area: area, window: window), quietly: true)
-    }
-    func controlRecord(_ area: CGRect, on screen: NSScreen) throws {
-        recorder.prepare(area, on: screen)
-        guard recorder.phase == .ready else { throw ControlTools.Problem("The recording couldn't be set up.") }
-        recorder.begin()
-    }
-    func controlStop() async throws -> EditorWindowController {
-        let before = Set(editors.map(ObjectIdentifier.init))
-        var waited = 0
-        while recorder.phase == .starting, waited < 50 { try await Task.sleep(nanoseconds: 100_000_000); waited += 1 }
-        if recorder.phase == .recording { recorder.stop() } else if recorder.phase == .ready { recorder.cancel(); throw ControlTools.Problem("The recording hadn't started, so there is nothing to open.") }
-        for _ in 0..<600 {
-            if let e = editors.first(where: { !before.contains(ObjectIdentifier($0)) && $0.model.clip != nil }) { return e }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        throw ControlTools.Problem("The recording stopped but didn't open. Open koolShot to see why.")
-    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         // The test copy must never run as if it were the app.
         if Bundle.main.bundleIdentifier?.hasSuffix(".flowtest") == true, !CommandLine.arguments.contains("--flowtest") { exit(0) }
         NSApp.mainMenu = makeMainMenu()
+        if !CommandLine.arguments.contains("--flowtest") { Crash.start() }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = MenuIcon.image(); statusItem.button?.setAccessibilityLabel("koolShot")
         let menu = NSMenu()
@@ -54,13 +30,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
             returnToEditor()
         }
         capture.onCancel = { [weak self] in self?.returnToEditor() }
-        capture.onScroll = { [weak self] r, screen in
-            guard let self else { return }
-            scroller.doneKey = HotKeyCenter.shared.keys[.scroll]?.display ?? ""
-            scroller.begin(r, on: screen)
-        }
-        scroller.onShot = { [weak self] in self?.capture.onShot($0) }
-        scroller.onCancel = { [weak self] in self?.returnToEditor() }
         HotKeyCenter.shared.onPress = { [weak self] in self?.start($0) }
         capture.onRecord = { [weak self] r, screen in
             guard let self else { return }
@@ -94,28 +63,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
             a.informativeText = error.localizedDescription
             a.runModal()
         }
+        #if !STORE || CHECKS
         if let i = CommandLine.arguments.firstIndex(of: "--rectest"), CommandLine.arguments.count > i + 1 {
             RecordTest.run(recorder, URL(fileURLWithPath: CommandLine.arguments[i + 1])); return
         }
         if let i = CommandLine.arguments.firstIndex(of: "--flowtest"), CommandLine.arguments.count > i + 1 {
-            flowTest(URL(fileURLWithPath: CommandLine.arguments[i + 1]))
-        } else {
-            HotKeyCenter.shared.resume(); capture.warmUp(); recover()
-            ControlServer.shared.tools.host = self; ControlServer.shared.apply()
-            if Welcome.isDue { showWelcome(nil) }
-            Updates.startChecking()
+            flowTest(URL(fileURLWithPath: CommandLine.arguments[i + 1])); return
         }
+        #endif
+        HotKeyCenter.shared.resume(); capture.warmUp(); recover()
+        forgetAIControl()
+        if Welcome.isDue { showWelcome(nil) }
+        Updates.startChecking()
+    }
+
+    /// 1.3.0 to 1.3.2 could be driven by an AI tool. That is gone, so its switch and its token go too.
+    private func forgetAIControl() {
+        // Scrolling capture, which had the fifth hotkey, is gone too.
+        Prefs.defaults.removeObject(forKey: "hotkey-5")
+        guard Prefs.defaults.object(forKey: "aiControl") != nil else { return }
+        Secrets.set("", for: Secrets.Key(rawValue: "control"))
+        ["aiControl", "aiControlPort"].forEach { Prefs.defaults.removeObject(forKey: $0) }
     }
 
     private func start(_ a: CaptureAction) {
         // Once an area is chosen, the recording key does the same as the button.
         if a == .record, recorder.phase != .idle { recorder.press(); return }
-        // While a scrolling capture is under way its key finishes it, and nothing else starts.
-        if scroller.active { if a == .scroll { scroller.done() }; return }
         // Pressing a capture key during the countdown calls it off.
         if countdown.running { countdown.cancel(); return }
         // The wait is for screenshots: a recording has its own Record button to press when ready.
-        let wait = a == .record || a == .scroll ? 0 : Countdown.delay
+        let wait = a == .record ? 0 : Countdown.delay
         countdown.start(wait) { [weak self] in self?.capture.start(a) }
     }
     private func showStatus() {
@@ -155,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
         }
     }
 
+    #if !STORE || CHECKS
     /// Releases the mouse on a made-up frozen screen and reports how soon the editor is in front.
     /// Run in the background: open -g -n dist/koolShot.app --args --flowtest <file>
     private func flowTest(_ out: URL) {
@@ -196,15 +174,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
         }
     }
 
+    #endif
+
     func application(_ sender: NSApplication, open urls: [URL]) { urls.forEach(openFile) }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if scroller.active {
-            _ = add(menu, "Finish Scrolling Capture", #selector(finishScroll(_:)))
-            _ = add(menu, "Cancel Scrolling Capture", #selector(cancelScroll(_:)))
-            menu.addItem(.separator())
-        }
         if recorder.phase == .ready {
             _ = add(menu, "Start Recording", #selector(pressRecord(_:)))
             _ = add(menu, "Cancel Recording", #selector(cancelRecording(_:)))
@@ -261,11 +236,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
         _ = add(menu, "Show Tour", #selector(showWelcome(_:)))
         if Updates.available { _ = add(menu, "Check for Updates…", #selector(checkForUpdates(_:))) }
         // Telling someone about koolShot: the Mac's own share menu (Messages, Mail, AirDrop and the rest), or the link on the clipboard.
-        let share = NSSharingServicePicker(items: Updates.shareItems).standardShareMenuItem
-        share.title = "Share koolShot"
-        share.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
-        menu.addItem(share)
-        _ = add(menu, "Copy Link to koolShot", #selector(copyAppLink(_:)))
+        if Updates.home != nil {
+            let share = NSSharingServicePicker(items: Updates.shareItems).standardShareMenuItem
+            share.title = "Share koolShot"
+            share.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+            menu.addItem(share)
+            _ = add(menu, "Copy Link to koolShot", #selector(copyAppLink(_:)))
+        }
         if Updates.available { _ = add(menu, "Support koolShot…", #selector(showDonate(_:))) }
         _ = add(menu, "Settings…", #selector(showSettings(_:)))
         menu.addItem(withTitle: "Quit koolShot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
@@ -303,25 +280,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
         show(e, unsaved: true)
     }
     /// Makes a copy of the recording with the narration as one more sound, and opens it in place of the one without, with everything as it was.
-    private func addNarration(_ sound: URL, to old: EditorWindowController, dropped: Int) {
+    private func addNarration(_ sounds: [(AddedSound, URL)], to old: EditorWindowController, dropped: Int) {
         guard let clip = old.model.clip else { return }
         Task {
-            defer { try? FileManager.default.removeItem(at: sound) }
+            defer { sounds.forEach { try? FileManager.default.removeItem(at: $0.1) } }
             do {
                 let fm = FileManager.default, folder = fm.temporaryDirectory.appendingPathComponent("koolShot/narration")
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                let out = folder.appendingPathComponent(clip.url.deletingPathExtension().lastPathComponent + Narrator.suffix + ".mp4")
-                try await Narrator.add(sound, to: clip.asset, as: out)
+                let out = folder.appendingPathComponent(clip.url.deletingPathExtension().lastPathComponent + sounds.map(\.0.ending).joined() + ".mp4")
+                try await Narrator.add(sounds.map(\.1), to: clip.asset, as: out)
                 var camera: URL?
                 if let c = clip.camera?.url { let to = CameraRecorder.file(for: out); try? fm.removeItem(at: to); try fm.copyItem(at: c, to: to); camera = to }
                 let (new, first) = try await Clip.load(out, owned: true, camera: camera)
                 let e = EditorWindowController(image: first, scale: old.model.scale, screen: old.window?.screen ?? NSScreen.main, clip: new)
                 var state = old.model.state
-                state.sounds.append(SoundEdit())
+                state.sounds += sounds.map(\.0.edit)
                 e.model.restore(state)
                 e.model.showsLayers = old.model.showsLayers
                 show(e, unsaved: true)
-                e.model.status = dropped == 0 ? "Narration added as its own sound. Save Video when you're happy with it." : "Narration added. \(dropped) \(dropped == 1 ? "line" : "lines") didn't fit before the end."
+                e.model.status = dropped == 0 ? sounds.count > 1 ? "Added, each on its own sound row. Save Video when you're happy with it." : "Narration added as its own sound. Save Video when you're happy with it." : "Narration added. \(dropped) \(dropped == 1 ? "line" : "lines") didn't fit before the end."
                 // The one without narration closes without asking: nothing in it is lost.
                 old.model.exported(""); old.window?.close()
             } catch {
@@ -331,12 +308,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
             }
         }
     }
-    /// Opens the website's donate section. It's only ever in the menu: koolShot never asks.
+    @objc func showPrivacy(_ s: Any?) { NSWorkspace.shared.open(Store.privacy) }
     @objc func copyAppLink(_ sender: Any?) { Updates.copyLink() }
+    /// Opens the website's donate section. It's only ever in the menu: koolShot never asks.
     @objc func showDonate(_ sender: Any?) { NSWorkspace.shared.open(Updates.donate) }
     @objc private func pickDelay(_ i: NSMenuItem) { Countdown.delay = i.tag }
-    @objc private func finishScroll(_ s: Any?) { scroller.done() }
-    @objc private func cancelScroll(_ s: Any?) { scroller.cancel() }
     @objc private func pressRecord(_ s: Any?) { recorder.press() }
     @objc private func cancelRecording(_ s: Any?) { recorder.cancel() }
     @objc private func captureFromMenu(_ i: NSMenuItem) {
@@ -441,17 +417,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
         bringForward(e)
     }
 
-    @discardableResult private func open(_ shot: Shot, copy: Bool = true, quietly: Bool = false) -> EditorWindowController {
+    private func open(_ shot: Shot, copy: Bool = true) {
         let e = EditorWindowController(image: shot.image, scale: shot.scale, screen: shot.screen)
         if copy { e.model.startAtCurrentSize(); e.model.startLogo() }
-        show(e, unsaved: copy, quietly: quietly)
+        show(e, unsaved: copy)
         // A new capture is kept among the recent ones, in case it's closed without saving.
         if copy { let state = e.model.state; Task { e.recent = await Recents.add(shot.image, scale: shot.scale, state: state) } }
-        if copy, Prefs.copyOnCapture, !quietly { e.copyImage() }
-        return e
+        if copy, Prefs.copyOnCapture { e.copyImage() }
     }
-    private func show(_ e: EditorWindowController, unsaved: Bool, quietly: Bool = false) {
-        handles += 1; e.handle = "c\(handles)"
+    private func show(_ e: EditorWindowController, unsaved: Bool) {
         e.onClose = { [weak self] c in
             if let r = c.recent, c.model.clip == nil {
                 let state = c.model.state, scale = c.model.scale, look = c.model.png.flatMap { NSBitmapImageRep(data: $0)?.cgImage }
@@ -464,8 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
         e.onNarrated = { [weak self] e, sound, dropped in self?.addNarration(sound, to: e, dropped: dropped) }
         editors.append(e)
         NSApp.setActivationPolicy(.regular) // in the Dock and ⌘-Tab only while an editor is open
-        // One an AI tool asked for opens behind whatever the person is doing, so it doesn't take over or get into the next capture.
-        if quietly { e.window?.orderBack(nil) } else { bringForward(e) }
+        bringForward(e)
         if unsaved { e.model.markUnsaved() }
     }
 
@@ -504,13 +477,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Contro
                      ("Select All", #selector(NSText.selectAll(_:)), "a", .command)])
         sub("View", [("Zoom In", #selector(EditorWindowController.zoomIn(_:)), "=", .command), ("Zoom Out", #selector(EditorWindowController.zoomOut(_:)), "-", .command),
                      ("Actual Size", #selector(EditorWindowController.zoomActual(_:)), "0", .command), ("Fit in Window", #selector(EditorWindowController.zoomToFit(_:)), "9", .command)])
-        sub("Help", [("koolShot Help", #selector(showHelp(_:)), "?", .command), ("Show Tour", #selector(showWelcome(_:)), "", [])])
+        sub("Help", [("koolShot Help", #selector(showHelp(_:)), "?", .command), ("Show Tour", #selector(showWelcome(_:)), "", []), ("Privacy Policy", #selector(showPrivacy(_:)), "", [])])
         return main
     }
 }
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
+    #if !STORE || CHECKS
     // Asks the site for the newest version, as the app itself would: koolShot --updatetest
     if CommandLine.arguments.contains("--updatetest") {
         app.setActivationPolicy(.prohibited)
@@ -526,6 +500,13 @@ MainActor.assumeIsolated {
         app.setActivationPolicy(.prohibited)
         exit(SelfTest.run(output: URL(fileURLWithPath: CommandLine.arguments[i + 1])))
     }
+    // Stops on purpose, to check that a crash leaves a report: koolShot --crashtest <file>
+    if let i = CommandLine.arguments.firstIndex(of: "--crashtest"), CommandLine.arguments.count > i + 1 {
+        Crash.install(at: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+        let none: [Int] = []
+        print(none[CommandLine.arguments.count])
+    }
+    #endif
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)

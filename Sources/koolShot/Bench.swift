@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -117,9 +118,9 @@ extension SelfTest {
                 return fm.fileExists(atPath: to.path)
             } == true
         }
-        check("an AI tool on this Mac can reach AI control") { controlReach() }
         check("reads text in a picture") { try recognizeText(in: sample()).contains("Order summary") }
         check("sees windows for click-to-capture") { !(CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).isEmpty }
         return bad == 0 ? 0 : 1
     }
 }
+#endif

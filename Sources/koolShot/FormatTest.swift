@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -103,3 +104,4 @@ extension SelfTest {
         check(ok == true && bytes > 100_000 && bytes <= 2_000_000, "GIF: the size limit holds")
     }
 }
+#endif

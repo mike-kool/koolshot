@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import SwiftUI
 
@@ -13,11 +14,19 @@ extension SelfTest {
         func same(_ a: URL, _ b: URL) -> Bool { a.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path }
 
         check(Prefs.folder(video: false).url == Prefs.standardFolder && Prefs.folder(video: true).url == Prefs.standardFolder, "files go to Pictures until a folder is chosen")
-        try? Prefs.screenshots.choose(mine)
-        check(same(Prefs.folder(video: false).url, mine) && same(Prefs.folder(video: true).url, mine), "recordings follow the screenshots folder")
+        // Outside the sandbox, macOS refuses these bookmarks to a translated Intel program. The sandboxed app gets them: scripts/sandboxtest.sh intel checks that.
+        var refused = false
+        do { try Prefs.screenshots.choose(mine) } catch {
+            #if arch(x86_64)
+            refused = true
+            #endif
+            print("      choosing a folder: \(error)")
+        }
+        func folders(_ ok: Bool, _ what: String) { if refused { print("skip  \(what)") } else { check(ok, what) } }
+        folders(same(Prefs.folder(video: false).url, mine) && same(Prefs.folder(video: true).url, mine), "recordings follow the screenshots folder")
         try? Prefs.recordings.choose(films)
-        check(same(Prefs.folder(video: true).url, films) && same(Prefs.folder(video: false).url, mine), "recordings can have their own folder")
-        check(SaveFolder("saveFolderBookmark").url.map { same($0, mine) } == true, "the folder is remembered after a restart")
+        folders(same(Prefs.folder(video: true).url, films) && same(Prefs.folder(video: false).url, mine), "recordings can have their own folder")
+        folders(SaveFolder("saveFolderBookmark").url.map { same($0, mine) } == true, "the folder is remembered after a restart")
 
         // The real Save, with JPEG and closing turned on.
         Prefs.defaults.set("jpeg", forKey: "imageFormat"); Prefs.defaults.set(true, forKey: "closeAfterSaving")
@@ -28,7 +37,7 @@ extension SelfTest {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         let files = (try? fm.contentsOfDirectory(at: mine, includingPropertiesForKeys: nil)) ?? []
         let rep = files.first.flatMap { try? Data(contentsOf: $0) }.flatMap { NSBitmapImageRep(data: $0) }
-        check(files.count == 1 && files[0].pathExtension == "jpg" && rep?.pixelsWide == 1800 && rep?.size.width == 900, "Save uses the chosen folder and file type")
+        folders(files.count == 1 && files[0].pathExtension == "jpg" && rep?.pixelsWide == 1800 && rep?.size.width == 900, "Save uses the chosen folder and file type")
         check(closed, "the editor closes after saving when asked to")
         let e2 = EditorWindowController(image: sample(), scale: 2, screen: nil)
         var closed2 = false
@@ -46,7 +55,7 @@ extension SelfTest {
 
         try? fm.removeItem(at: films)
         let gone = Prefs.folder(video: true)
-        check(gone.missing && gone.url == Prefs.standardFolder, "a folder that's gone is noticed")
+        folders(gone.missing && gone.url == Prefs.standardFolder, "a folder that's gone is noticed")
 
         check(HotKeyCenter.stored(.area) == CaptureAction.area.standard, "hotkeys start as standard")
         HotKeyCenter.store(nil, for: .area); check(HotKeyCenter.stored(.area) == nil, "a hotkey can be turned off, and stays off")
@@ -58,8 +67,12 @@ extension SelfTest {
 
         check(Updates.isNewer("1.10.0", than: "1.9.2") && Updates.isNewer("2.0", than: "1.99.9") && Updates.isNewer("1.1.1", than: "1.1") && !Updates.isNewer("1.1.0", than: "1.1") && !Updates.isNewer("1.0.9", than: "1.1.0"), "version numbers are compared part by part")
         check((try? Updates.read(Data(#"{"version":"1.2.0","notes":"New things"}"#.utf8))) == Updates.Latest(version: "1.2.0", notes: "New things") && (try? Updates.read(Data(#"{"version":"<b>"}"#.utf8))) == nil && (try? Updates.read(Data("oops".utf8))) == nil, "the site's version file is read, and nonsense is refused")
+        if Store.edition {
+            check(!Updates.available && !Updates.isDue(), "the store edition never checks for updates itself")
+        } else {
         check(Updates.automatic && Updates.isDue(), "the daily update check is on to begin with, and due")
         Prefs.defaults.set(Date(), forKey: "lastUpdateCheck"); check(!Updates.isDue() && Updates.isDue(now: Date().addingTimeInterval(90_000)), "it checks once a day at most")
+        }
         Prefs.defaults.set(false, forKey: "checkForUpdates"); check(!Updates.isDue(now: Date().addingTimeInterval(90_000)), "the daily check can be turned off")
         Prefs.defaults.removeObject(forKey: "checkForUpdates")
         check(Welcome.isDue, "the tour is due the first time")
@@ -96,3 +109,4 @@ extension SelfTest {
         }
     }
 }
+#endif

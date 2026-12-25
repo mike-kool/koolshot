@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 import SwiftUI
@@ -245,6 +246,8 @@ enum SelfTest {
     }
 
     static func run(output: URL) -> Int32 {
+        // Never the person's own keys: a copy built for checking would make macOS ask for them.
+        Secrets.service = "com.mikekool.koolshot.ai.check"
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         // Tests must not touch the real preferences.
         let suite = "koolShot.selftest.\(UUID().uuidString)"
@@ -496,7 +499,6 @@ enum SelfTest {
         re.model.undo()
         check(re.model.state.marks.isEmpty, "one Undo brings it back")
         re.close()
-            controlChecks(output)
             print(failures == 0 ? "Text checks passed" : "\(failures) failed")
             return failures == 0 ? 0 : 1
         }
@@ -739,8 +741,6 @@ enum SelfTest {
 
         settingsChecks(output)
         projectChecks(output)
-        scrollChecks(output)
-        controlChecks(output)
         logoChecks(output)
         recentChecks(output)
         countdownChecks(output)
@@ -749,3 +749,4 @@ enum SelfTest {
         return failures == 0 ? 0 : 1
     }
 }
+#endif

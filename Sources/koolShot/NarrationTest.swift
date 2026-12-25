@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AVFoundation
 import AppKit
 import SwiftUI
@@ -17,11 +18,12 @@ extension SelfTest {
     }
 
     static func narrationChecks(_ output: URL, _ movie: URL) {
-        let d = Prefs.defaults, keys = ["aiTermsAgreed", "aiNarration", "aiProvider", "aiModel", "aiModel-anthropic", "aiModel-google", "aiModel-openai", "aiAddress", "aiVoice", "aiLastIntent"], old = keys.map { ($0, d.object(forKey: $0)) }
+        let d = Prefs.defaults, keys = ["aiTermsAgreed", "aiNarration", "aiProvider", "aiModel", "aiModel-anthropic", "aiModel-google", "aiModel-openai", "aiAddress", "aiVoice", "aiLastIntent", "aiUsage", "aiMusic", "aiEffects"], old = keys.map { ($0, d.object(forKey: $0)) }
         let realSend = Narrator.send, realService = Secrets.service
         Secrets.service = "com.mikekool.koolshot.ai.check"
-        defer { NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice); Secrets.service = realService; Narrator.send = realSend; for (k, v) in old { d.set(v, forKey: k) } }
+        defer { NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice); Secrets.service = realService; Narrator.send = realSend; for (k, v) in old { d.set(v, forKey: k) }; Usage.shared.reload() }
         keys.forEach { d.removeObject(forKey: $0) }
+        Usage.shared.reload()
         NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice)
         d.set("deepseek", forKey: "aiProvider")
 
@@ -88,17 +90,21 @@ extension SelfTest {
               && Narrator.speechRequest("Hi", voice: "abcDEF123", key: "K")?.value(forHTTPHeaderField: "xi-api-key") == "K", "a voice request goes only to ElevenLabs, with a plain voice ID")
 
         // The whole way through, with a stand-in for both services.
-        var asked: [String] = [], refuse = false
+        var asked: [String] = [], refuse = false, noMusic = false
         Narrator.send = { r in
             let host = r.url?.host ?? "", path = r.url?.path ?? ""
-            asked.append(host + path)
-            if refuse { return (Data("{\"error\":\"bad key\"}".utf8), 401) }
+            // Looking at the balance or the voices is free, and happens whenever the sheet is showing.
+            if !path.hasSuffix("/user/subscription"), !path.hasSuffix("/voices") { asked.append(host + path) }
+            if refuse { return (Data("{\"error\":\"bad key\"}".utf8), 401, nil) }
             if path.hasSuffix("/chat/completions") {
                 let content = "{\"lines\":[{\"start\":0.2,\"text\":\"Here is the order summary.\"},{\"start\":2.2,\"text\":\"And the total.\"}]}"
-                return (try JSONSerialization.data(withJSONObject: ["choices": [["message": ["role": "assistant", "content": content]]]]), 200)
+                return (try JSONSerialization.data(withJSONObject: ["choices": [["message": ["role": "assistant", "content": content]]], "usage": ["prompt_tokens": 900, "completion_tokens": 340]]), 200, nil)
             }
-            if path.hasSuffix("/voices") { return (Data("{\"voices\":[{\"voice_id\":\"v2\",\"name\":\"Zed\",\"preview_url\":\"http://plain.example/zed.mp3\"},{\"voice_id\":\"v1\",\"name\":\"amy\",\"preview_url\":\"https://samples.example/amy.mp3\"}]}".utf8), 200) }
-            return (tone(0.8), 200)
+            if path.hasSuffix("/voices") { return (Data("{\"voices\":[{\"voice_id\":\"v2\",\"name\":\"Zed\",\"preview_url\":\"http://plain.example/zed.mp3\"},{\"voice_id\":\"v1\",\"name\":\"amy\",\"preview_url\":\"https://samples.example/amy.mp3\"}]}".utf8), 200, nil) }
+            if path.hasSuffix("/music") { return noMusic ? (Data("{}".utf8), 402, nil) : (tone(3), 200, 300) }
+            if path.hasSuffix("/sound-generation") { return (tone(0.6), 200, 40) }
+            if path.hasSuffix("/user/subscription") { return (Data("{\"character_count\":1200,\"character_limit\":30000,\"next_character_count_reset_unix\":1798000000}".utf8), 200, nil) }
+            return (tone(0.8), 200, 25)
         }
         let voices = waitFor(20, { try await Narrator.voices(key: "K") })
         check(voices?.map(\.name) == ["amy", "Zed"] && voices?.first?.id == "v1", "the voices on the account are listed by name")
@@ -121,22 +127,30 @@ extension SelfTest {
         defer { e.close() }
         let job = NarrationJob(asset: clip.asset, marks: [], kept: 0...clip.duration, cuts: [1...1.5], duration: clip.duration)
         job.intent = "Explain the order summary to a new customer"
-        do { let h = NSHostingView(rootView: NarrationView(job: job)); h.frame = CGRect(x: 0, y: 0, width: 560, height: 420); h.layoutSubtreeIfNeeded(); h.display(); snapshot(h, output.appendingPathComponent("narration-intent.png")) }
+        do { let h = NSHostingView(rootView: NarrationView(job: job)); h.frame = CGRect(x: 0, y: 0, width: 560, height: NarrationView.height); h.layoutSubtreeIfNeeded(); h.display(); snapshot(h, output.appendingPathComponent("narration-intent.png")) }
         job.write()
         let end = Date().addingTimeInterval(90)
         while job.busy, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         check(job.phase == .script && job.lines.map(\.text) == ["Here is the order summary.", "And the total."] && asked.last == "api.deepseek.com/chat/completions" && job.characters == 40, "Write Script reads the recording and comes back with a script to check")
-        let host = NSHostingView(rootView: NarrationView(job: job)); host.frame = CGRect(x: 0, y: 0, width: 560, height: 420)
+        check(job.tokens == Tokens(read: 900, written: 340) && Usage.shared.month().scripts["deepseek"] == job.tokens && job.usedText.contains("DeepSeek") && job.credits == 0, "the tokens the script used are counted and shown")
+        func count(_ o: Any, _ k: NarrationPrefs.Provider.Kind) -> Tokens? { (try? JSONSerialization.data(withJSONObject: o)).flatMap { Tokens(in: $0, k) } }
+        check(count(["usage": ["input_tokens": 100, "cache_read_input_tokens": 20, "output_tokens": 50]], .anthropic) == Tokens(read: 120, written: 50)
+              && count(["usageMetadata": ["promptTokenCount": 80, "candidatesTokenCount": 30, "thoughtsTokenCount": 40]], .gemini) == Tokens(read: 80, written: 70)
+              && count(["choices": []], .chat) == nil, "each service's own token count is read, and none is made up when it doesn't say")
+        let host = NSHostingView(rootView: NarrationView(job: job)); host.frame = CGRect(x: 0, y: 0, width: 560, height: NarrationView.height)
         host.layoutSubtreeIfNeeded(); host.display(); snapshot(host, output.appendingPathComponent("narration-script.png"))
         check(Dictation.joined("", " for new customers ") == "for new customers" && Dictation.joined("Explain the build", "for new customers") == "Explain the build for new customers" && Dictation.joined("Explain it\n", "slowly") == "Explain it\nslowly" && Dictation.joined("Kept", "  ") == "Kept",
               "what's dictated is added after what was typed")
         check(Dictation.blocked(nil) != nil && (Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String)?.contains("on this Mac") != false, "dictation only runs when the Mac can do it by itself, and says so")
         var sound: URL?, dropped = -1
-        job.onDone = { sound = $0; dropped = $1 }
+        job.onDone = { sound = $0.first?.1; dropped = $1 }
         job.speak()
         while job.phase == .speaking, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         let first = job.made?.file
         check(job.phase == .heard && sound == nil && first.map { FileManager.default.fileExists(atPath: $0.path) } == true && job.voice == "voiceABC123", "Make Voice stops to let the narration be heard before it's kept, in the voice from Settings")
+        check(job.credits == 50 && Usage.shared.month().credits == 50, "ElevenLabs' own charge is counted, not a guess from the length")
+        check(waitFor(20, { try await Narrator.balance(key: "K") })?.left == 28800, "what's left on the ElevenLabs account is read")
+        job.balance = waitFor(20, { try await Narrator.balance(key: "K") })
         host.layoutSubtreeIfNeeded(); host.display(); snapshot(host, output.appendingPathComponent("narration-heard.png"))
         job.phase = .script; job.voice = "voiceXYZ789"; job.speak()
         while job.phase == .speaking, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
@@ -144,6 +158,8 @@ extension SelfTest {
               && Prefs.defaults.string(forKey: "aiVoice") == "voiceABC123", "another voice can be chosen and the narration made again; the earlier try is thrown away and Settings keeps its voice")
         job.phase = .script; job.voice = "voiceABC123"; job.speak()
         while job.phase == .speaking, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        let later = Calendar.current.date(byAdding: .month, value: 1, to: Date())!
+        check(job.credits == 150 && Usage.shared.month().credits == 150 && Usage.shared.month(later).credits == 0, "every try is counted, and a new month starts from nothing")
         job.use()
         let long = sound.flatMap { u in waitFor(20, { try await AVURLAsset(url: u).load(.duration).seconds }) } ?? 0
         print("      narration: \(asked.count) requests, phase \(job.phase), sound \(String(format: "%.2f", long)) s, dropped \(dropped)")
@@ -151,19 +167,23 @@ extension SelfTest {
         if let sound {
             let out = output.appendingPathComponent("made-up-both\(Narrator.suffix).mp4")
             let before = waitFor(20, { try await clip.asset.loadTracks(withMediaType: .audio).count }) ?? -1
-            let ok = waitFor(120, { try await Narrator.add(sound, to: clip.asset, as: out); return true }) ?? false
+            let ok = waitFor(120, { try await Narrator.add([sound], to: clip.asset, as: out); return true }) ?? false
             let made = ok ? waitFor(40, { try await Clip.load(out, owned: false) }) : nil
             check(ok && made?.clip.sounds.count == before + 1 && made?.clip.sounds.last?.name == "Narration" && abs((made?.clip.duration ?? 0) - clip.duration) < 0.1, "the narration becomes one more sound of the recording, with its own row")
             made?.clip.close()
             try? FileManager.default.removeItem(at: sound)
         }
         check(SoundTrack.names(URL(fileURLWithPath: "/x/a-both-narrated.mp4"), [2, 1, 1]) == ["Computer", "Microphone", "Narration"] && SoundTrack.names(URL(fileURLWithPath: "/x/a-narrated.mp4"), [1]) == ["Narration"], "the other sounds keep their names")
+        backingChecks(output, clip, asked: { asked }, answers: { noMusic = $0 })
         refuse = true
+        let counted = Usage.shared.month().credits
         let turned: String? = waitFor(20, { do { try await Narrator.connect(url: Narrator.endpoint("https://x.example/v1")!, from: "DeepSeek", key: "check-script-key-123", model: "m1"); return "connected" } catch { return error.localizedDescription } })
         check(turned?.contains("DeepSeek didn't accept the key") == true && turned?.contains("check-script-key") == false, "Connect says so when the key is refused, without showing the key")
         job.phase = .intent; job.write()
         while job.busy, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         if case .failed(let why) = job.phase { check(why.contains("didn't accept the key") && !why.contains("check-script-key"), "a refused key is explained, without showing the key") } else { check(false, "a refused key is explained") }
+        let shut: String? = waitFor(20, { do { _ = try await Narrator.balance(key: "check-voice-key-456"); return "seen" } catch { return error.localizedDescription } })
+        check(shut?.contains("isn't allowed to see your balance") == true && Usage.shared.month().credits == counted, "a key that can't see the balance is explained, and refused requests aren't counted")
         NarrationPrefs.on = false
         let n = asked.count
         job.phase = .intent; job.write(); job.speak()
@@ -176,6 +196,10 @@ extension SelfTest {
             let v = NSHostingView(rootView: SettingsWindow.page(AnyView(NarrationSettings()), 640)); v.frame = CGRect(x: 0, y: 0, width: 520, height: 640)
             let w = NSWindow(contentRect: v.frame, styleMask: [.titled], backing: .buffered, defer: false); w.contentView = v
             v.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.3)); v.display(); snapshot(v, output.appendingPathComponent(name))
+        }
+        do {
+            let v = NSHostingView(rootView: SettingsWindow.page(AnyView(Form { UsageSection(hasVoice: true) }), 300)); v.frame = CGRect(x: 0, y: 0, width: 520, height: 300)
+            v.layoutSubtreeIfNeeded(); v.display(); snapshot(v, output.appendingPathComponent("narration-usage.png"))
         }
         // A pop-up from macOS must never be left underneath koolShot's own floating windows.
         func win(_ owner: String, _ w: Double, _ h: Double) -> [String: Any] { [kCGWindowOwnerName as String: owner, kCGWindowAlpha as String: 1.0, kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": w, "Height": h]] }
@@ -213,8 +237,81 @@ extension SelfTest {
         popUp = false; pause(0.8)
         check(up && away && !cap.steppedAside && cap.overlays.allSatisfy { $0.isVisible }, "the selection screen makes way for a pop-up too, keeping the selection going")
         cap.overlays.first?.overlay.cancelOperation(nil); pause(0.1)
+        check(Store.page(id: "1234567890")?.absoluteString == "https://apps.apple.com/app/id1234567890" && Store.page(id: "") == nil && Store.page(id: "12/x") == nil, "the store edition shares its page in the store")
+        if Store.edition {
+            check(Updates.home == Store.page && !Prefs.showKeys && !TapOverlay.mayWatchKeys, "the store edition shares only its store page, and never watches keys")
+        } else {
         Updates.copyLink()
         check(NSPasteboard.general.string(forType: .string) == "https://koolshot.app" && Updates.shareItems.count == 2, "Copy Link to koolShot puts the site's address on the clipboard")
-        check(Array(SettingsWindow.tabs.map(\.title).suffix(2)) == ["AI Narration", "AI Control"], "AI narration and AI control each have a Settings tab of their own, after the others")
+        }
+        check(SettingsWindow.tabs.last?.title == "AI Narration" && !SettingsWindow.tabs.contains { $0.title == "AI Control" }, "AI narration has a Settings tab of its own, after the others, and nothing offers to let an AI drive koolShot")
+    }
+
+    /// Music and sound effects under a narration, with the same stand-in answering.
+    private static func backingChecks(_ output: URL, _ clip: Clip, asked: () -> [String], answers: (Bool) -> Void) {
+        let end = Date().addingTimeInterval(90)
+        func settle(_ job: NarrationJob) { while job.busy, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } }
+        let mr = Narrator.musicRequest("calm piano", seconds: 1, key: "K"), er = Narrator.effectRequest(.init(start: 1, text: "soft click", seconds: 1), key: "K")
+        func body(_ r: URLRequest) -> [String: Any] { (r.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:] }
+        check(mr.url?.absoluteString.hasPrefix("https://api.elevenlabs.io/v1/music?") == true && body(mr)["music_length_ms"] as? Int == 3000 && body(mr)["force_instrumental"] as? Bool == true && body(mr)["model_id"] as? String == "music_v2_5"
+              && er.url?.path == "/v1/sound-generation" && body(er)["text"] as? String == "soft click" && body(er)["duration_seconds"] as? Double == 1 && er.value(forHTTPHeaderField: "xi-api-key") == "K", "music and effects are asked for the way ElevenLabs expects, with no singing over the voice")
+        let x = Narrator.extras(from: "{\"lines\":[],\"music\":\" soft piano \",\"effects\":[{\"start\":9,\"text\":\"late\"},{\"start\":2,\"text\":\"click\",\"seconds\":99},{\"start\":1},{\"start\":0.5,\"text\":\"whoosh\"}]}", length: 5)
+        check(x.music == "soft piano" && x.effects.map(\.text) == ["whoosh", "click"] && x.effects.last?.seconds == 5 && Narrator.extras(from: "no", length: 5).effects.isEmpty, "suggested music and effects are read, and odd ones left out")
+        check(Narrator.extraPrompt(music: false, effects: false).isEmpty && Narrator.extraPrompt(music: true, effects: false).contains("music") && !Narrator.extraPrompt(music: true, effects: false).contains("\"effects\""), "the script service is only asked for what was ticked")
+
+        let job = NarrationJob(asset: clip.asset, marks: [], kept: 0...clip.duration, cuts: [1...1.5], duration: clip.duration)
+        check(!job.wantsMusic && !job.wantsEffects, "music and effects are off until they're chosen")
+        job.lines = [.init(start: 0.2, text: "Here is the total.")]; job.phase = .script
+        var n = asked().count
+        job.speak(); settle(job)
+        check(job.sounds.map(\.0) == [.narration] && asked().count == n + 1, "without them only the voice is made")
+        job.phase = .script; job.wantsMusic = true; job.wantsEffects = true
+        job.effects = [.init(start: 0.3, text: "soft click", seconds: 0.5), .init(start: 1.4, text: "", seconds: 1)]
+        check(job.asksMusic && job.asksEffects && job.effectCredits == 20, "what the effects will cost is worked out first, and an empty one isn't counted")
+        let h = NSHostingView(rootView: NarrationView(job: job)); h.frame = CGRect(x: 0, y: 0, width: 560, height: NarrationView.height)
+        h.layoutSubtreeIfNeeded(); h.display(); snapshot(h, output.appendingPathComponent("narration-backing.png"))
+        n = asked().count; let spent = job.credits
+        job.speak(); settle(job)
+        let long = job.sounds.compactMap { s in waitFor(20, { try await AVURLAsset(url: s.1).load(.duration).seconds }) }
+        check(job.phase == .heard && job.sounds.map(\.0) == [.narration, .music, .effects] && long.count == 3 && long.allSatisfy { $0 > 0.3 && $0 < clip.duration + 0.3 } && abs(long[1] - clip.duration) < 0.3 && asked().count == n + 3 && job.credits - spent == 365, "voice, music and effects are three separate sounds, the music as long as the recording, and each one is counted")
+        h.layoutSubtreeIfNeeded(); h.display(); snapshot(h, output.appendingPathComponent("narration-backing-heard.png"))
+        n = asked().count
+        job.phase = .script; job.speak(); settle(job)
+        check(asked().count == n + 1 && job.sounds.count == 3, "trying another voice doesn't pay for the music and effects again")
+        job.phase = .script; job.style = "something else"; answers(true); job.speak(); settle(job); answers(false)
+        check(job.phase == .heard && job.sounds.map(\.0) == [.narration, .effects] && job.backingNote.contains("doesn't allow music"), "a key or plan that can't make music is explained, and the rest is kept")
+        // The person's own music: used as it is, with nothing sent.
+        let own = output.appendingPathComponent("own-music.wav"); try? tone(0.9).write(to: own)
+        n = asked().count
+        job.phase = .script; job.ownMusic = own; check(!job.asksMusic, "a file of one's own isn't charged for")
+        job.speak(); settle(job)
+        check(job.sounds.count == 3 && asked().count == n + 1, "a music file can be used instead, and it isn't sent anywhere")
+        let peaks = job.sounds.first { $0.0 == .music }.flatMap { m in waitFor(30, { () -> [Float] in
+            let a = AVURLAsset(url: m.1); guard let t = try await a.loadTracks(withMediaType: .audio).first else { return [] }
+            let s = SoundTrack(name: "m", track: t); await s.measure(a); return s.peaks }) } ?? []
+        func loud(_ t: Double) -> Bool { peaks.indices.contains(Int(t * 100)) && peaks[Int(t * 100)] > 0.1 }
+        check(loud(0.5) && !loud(1.25) && loud(clip.duration - 0.4), "music shorter than the video starts over, and leaves out the part that's cut")
+        try? FileManager.default.removeItem(at: own)
+
+        var kept: [(AddedSound, URL)] = []
+        job.onDone = { s, _ in kept = s }
+        job.use()
+        check(kept.count == 3 && kept.allSatisfy { FileManager.default.fileExists(atPath: $0.1.path) }, "all three are handed on")
+        let ending = kept.map(\.0.ending).joined(), out = output.appendingPathComponent("made-up-both\(ending).mp4")
+        let before = waitFor(20, { try await clip.asset.loadTracks(withMediaType: .audio).count }) ?? -1
+        let ok = waitFor(120, { try await Narrator.add(kept.map(\.1), to: clip.asset, as: out); return true }) ?? false
+        let made = ok ? waitFor(40, { try await Clip.load(out, owned: false) }) : nil
+        check(made?.clip.sounds.count == before + 3 && made?.clip.sounds.suffix(3).map(\.name) == ["Narration", "Music", "Sound effects"], "each is on a sound row of its own, by name")
+        made?.clip.close()
+        check(AddedSound.endings(of: "koolShot 5-both\(ending)") == "-both-narrated-withmusic-witheffects" && AddedSound.endings(of: "holiday") == ""
+              && SoundTrack.names(URL(fileURLWithPath: "/x/recording-both\(ending).mp4"), [2, 1, 1, 2, 2]) == ["Computer", "Microphone", "Narration", "Music", "Sound effects"], "a saved project keeps the names of its sounds")
+        check(AddedSound.music.edit.volume < 0.3 && AddedSound.music.edit.fadeOut && AddedSound.narration.edit == SoundEdit(), "music starts out quiet, under the voice")
+        kept.forEach { try? FileManager.default.removeItem(at: $0.1) }
+        BackingPrefs.music = false; BackingPrefs.effects = false
+        do {
+            let v = NSHostingView(rootView: SettingsWindow.page(AnyView(Form { BackingSettings() }), 380)); v.frame = CGRect(x: 0, y: 0, width: 520, height: 380)
+            v.layoutSubtreeIfNeeded(); v.display(); snapshot(v, output.appendingPathComponent("narration-backing-settings.png"))
+        }
     }
 }
+#endif

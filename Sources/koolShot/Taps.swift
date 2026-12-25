@@ -53,7 +53,11 @@ final class TapOverlay: NSPanel {
     private var monitors: [Any] = [], tap: CFMachPort?, source: CFRunLoopSource?, timer: Timer?
     private let clock: () -> Double, show: KeyText.Show
     /// Whether macOS lets koolShot see key presses in other apps.
+    #if STORE
+    static let mayWatchKeys = false
+    #else
     static var mayWatchKeys: Bool { CGPreflightListenEventAccess() }
+    #endif
 
     /// `up` is the recorded area in screen coordinates.
     init(area up: CGRect, clicks: Bool, keys: Bool, show: KeyText.Show? = nil, clock: @escaping () -> Double = { CACurrentMediaTime() }, watching: Bool = true) {
@@ -95,6 +99,7 @@ final class TapOverlay: NSPanel {
     }
 
     private func watchKeys() {
+        #if !STORE
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, info in
@@ -116,6 +121,7 @@ final class TapOverlay: NSPanel {
         source = CFMachPortCreateRunLoopSource(nil, t, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
+        #endif
     }
 
     /// Stops watching and takes it off the screen.

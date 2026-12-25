@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -217,3 +218,4 @@ extension SelfTest {
         check(edge && sized, "a preview dragged off the area still lands inside the recording")
     }
 }
+#endif

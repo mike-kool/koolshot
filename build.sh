@@ -3,9 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 # One app for both Apple silicon and Intel Macs.
-swift build -c release --arch arm64 --arch x86_64
-BIN=.build/out/Products/Release/koolShot
-APP=dist/koolShot.app
+# STORE=1 builds the Mac App Store edition into its own places, so the everyday app isn't touched. CHECKS=1 leaves the checks in it.
+SCRATCH=.build APP=dist/koolShot.app FLAGS=()
+if [ -n "${STORE:-}" ]; then
+  SCRATCH=.build/store${CHECKS:+checks} APP=dist/store${CHECKS:+checks}/koolShot.app FLAGS=(-Xswiftc -DSTORE ${CHECKS:+-Xswiftc -DCHECKS})
+fi
+swift build -c release --arch arm64 --arch x86_64 --scratch-path $SCRATCH ${FLAGS[@]+"${FLAGS[@]}"}
+BIN=$SCRATCH/out/Products/Release/koolShot
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/"
@@ -15,6 +19,13 @@ cp "$BIN" "$APP/Contents/MacOS/"
 }
 cp .build/AppIcon.icns "$APP/Contents/Resources/"
 cp Resources/* "$APP/Contents/Resources/" # the tour's pictures
+# What it was built with, as Xcode itself would note it. App Store Connect looks for these.
+SDK=$(xcrun --sdk macosx --show-sdk-version) SDKB=$(xcrun --sdk macosx --show-sdk-build-version)
+XV=$(xcodebuild -version | awk 'NR==1 {split($2, v, "."); printf "%02d%d%d", v[1], v[2], v[3]}') XB=$(xcodebuild -version | awk 'NR==2 {print $3}')
+BUILT="<key>BuildMachineOSBuild</key><string>$(sw_vers -buildVersion)</string><key>DTCompiler</key><string>com.apple.compilers.llvm.clang.1_0</string>
+<key>DTPlatformName</key><string>macosx</string><key>DTPlatformVersion</key><string>$SDK</string><key>DTPlatformBuild</key><string>$SDKB</string>
+<key>DTSDKName</key><string>macosx$SDK</string><key>DTSDKBuild</key><string>$SDKB</string><key>DTXcode</key><string>$XV</string><key>DTXcodeBuild</key><string>$XB</string>"
+[ -z "${APPLE_ID:-}" ] || BUILT="$BUILT<key>KSAppStoreID</key><string>$APPLE_ID</string>"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,8 +35,8 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>CFBundleExecutable</key><string>koolShot</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3.0</string>
-<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleShortVersionString</key><string>1.3.3</string>
+<key>CFBundleVersion</key><string>12</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
@@ -34,7 +45,15 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say into text when you click Dictate. It happens on this Mac; nothing you say is sent anywhere.</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleDisplayName</key><string>koolShot</string>
+<key>NSHumanReadableCopyright</key><string>© 2026 Mike Kool</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+$BUILT
 <key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Image</string>
 <key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>Alternate</string>
 <key>LSItemContentTypes</key><array><string>public.png</string><string>public.jpeg</string></array>
 </dict><dict>

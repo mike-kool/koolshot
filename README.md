@@ -114,13 +114,19 @@ A size you picked yourself is always kept. Set the default, or stop it asking, u
 Blur softens and pixelates what's under it, but no blur is a guarantee. For anything that matters, cover it with a **solid** rectangle.
 In a video, a blur stays in one place. If the page scrolls, what you hid can move out from under it, so watch the video before you share it.
 
-## Driving it from an AI tool
+## AI narration
 
-Claude, or any other AI tool that speaks MCP, can take screenshots and recordings with koolShot, mark them up and save them. It's off until you turn it on in Settings, under AI Control, and it stays on your Mac: no account, no server online. See [AI control](docs/ai-control.md).
+Off until you agree to its terms and turn it on in Settings, under AI Narration, with your own keys.
+
+- Say what a recording is for; koolShot gets a script timed to it, and ElevenLabs speaks it in the voice you pick.
+- Background music and sound effects are optional. Change what's suggested, or use your own music file.
+- Voice, music and effects each get their own sound row, to mute, fade, trim or level separately.
+- The tokens and ElevenLabs credits used are shown for each narration and for the month.
+- The ElevenLabs key needs access to Text to Speech and Voices, plus Music (a paid plan) and Sound Effects if you use them, and User to show your balance.
 
 ## Privacy
 
-koolShot has no account and no analytics. It goes online only to check koolshot.app for a newer version, and for AI narration if you turn that on with your own keys. AI control listens on your Mac only. Reading text from a picture happens on your Mac.
+koolShot has no account and no analytics. It goes online only to check koolshot.app for a newer version, and for AI narration if you turn that on with your own keys. Reading text from a picture happens on your Mac.
 It keeps a small log of capture timings and app names, never what's on your screen, in `~/Library/Logs/koolShot.log`. The sandboxed app, which is what `build.sh` makes, only does this after `defaults write com.mikekool.koolshot log -bool true`, and keeps it in its own container.
 
 ## Requirements

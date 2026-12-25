@@ -42,7 +42,7 @@ enum Redact {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false // keys and numbers aren't words
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        try read(image, request)
         let w = CGFloat(image.width), h = CGFloat(image.height)
         var out: [Found] = []
         for line in request.results ?? [] {

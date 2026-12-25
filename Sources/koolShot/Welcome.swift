@@ -79,6 +79,7 @@ final class Tour: ObservableObject {
     @Published private(set) var poster: NSImage?
     /// Asks the site whether there's a film. Like the update check, the request carries nothing about this Mac.
     func look() {
+        guard Updates.available else { return }
         Task { if let f = try? await Updates.fetch().tour { film = f } }
     }
     private func loadPoster() {
@@ -190,7 +191,7 @@ private struct Keys: View {
     @ObservedObject private var keys = HotKeyCenter.shared
     private static let about: [CaptureAction: String] = [
         .area: "Drag over part of the screen, or click a window.", .again: "The same place as last time, with no dragging.",
-        .screen: "Everything on the screen under the pointer.", .scroll: "Choose the part that scrolls, scroll down, and get one tall picture.", .record: "Choose an area, then press Record."]
+        .screen: "Everything on the screen under the pointer.", .record: "Choose an area, then press Record."]
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(CaptureAction.allCases, id: \.rawValue) { a in

@@ -79,13 +79,15 @@ struct NarrationSettings: View {
                 } header: { Text("Speaks it") } footer: {
                     Text(note.isEmpty ? "Keys are kept in this Mac's Keychain and go only to the service they're for." : note).font(.caption).foregroundStyle(note.isEmpty ? Color.secondary : Color.red)
                 }
+                BackingSettings()
+                UsageSection(hasVoice: hasVoice)
             }
         }
         .sheet(isPresented: $showTerms) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("AI narration terms").font(.title3.weight(.semibold))
                 ScrollView { Text(NarrationPrefs.terms).font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
-                HStack { Spacer(); Button("Close") { showTerms = false }.keyboardShortcut(.defaultAction) }
+                HStack { Link("Privacy policy", destination: Store.privacy); Spacer(); Button("Close") { showTerms = false }.keyboardShortcut(.defaultAction) }
             }.padding(20).frame(width: 520, height: 480)
         }
     }
@@ -122,7 +124,7 @@ struct NarrationSettings: View {
         guard let url = Narrator.endpoint(base, p.kind, model: name) else { link = (false, "The address must start with https."); return }
         linking = true; link = nil
         Task {
-            do { try await Narrator.connect(url: url, p.kind, from: p.company.prefix(1).uppercased() + p.company.dropFirst(), key: k, model: name); link = (true, "Connected. \(p.company.prefix(1).uppercased() + p.company.dropFirst()) answered with \(name).") }
+            do { try await Narrator.connect(url: url, p.kind, from: p.company.prefix(1).uppercased() + p.company.dropFirst(), key: k, model: name) { Usage.shared.add($0, for: p) }; link = (true, "Connected. \(p.company.prefix(1).uppercased() + p.company.dropFirst()) answered with \(name).") }
             catch { link = (false, error.localizedDescription) }
             linking = false
         }
@@ -138,12 +140,26 @@ final class NarrationJob: ObservableObject {
     @Published var lines: [Narrator.Line] = []
     @Published var progress = 0.0
     let asset: AVAsset, marks: [Annotation], kept: ClosedRange<Double>, cuts: [ClosedRange<Double>], duration: Double
-    var onDone: (URL, Int) -> Void = { _, _ in }, onClose: () -> Void = {}
+    var onDone: ([(AddedSound, URL)], Int) -> Void = { _, _ in }, onClose: () -> Void = {}
     var length: Double { Cuts.length(kept, cuts) }
     var busy: Bool { phase == .reading || phase == .writing || phase == .speaking }
     /// How many characters the voice service will be asked to speak, which is what it charges by.
     var characters: Int { lines.reduce(0) { $0 + $1.text.count } }
     private var run = 0
+    /// What this narration has used so far, every try included.
+    @Published var tokens: Tokens?
+    @Published var credits = 0
+    @Published var balance: Balance?
+    /// The same in words, or nothing before anything has been used.
+    var usedText: String {
+        [tokens.map { "\(writer) \($0.text)" }, credits > 0 ? "ElevenLabs \(credits.formatted()) credits" + (balance.map { " (\($0.left.formatted()) left)" } ?? "") + (uncounted ? ", plus the music" : "") : nil].compactMap { $0 }.joined(separator: "  ·  ")
+    }
+    private var writer = ""
+    /// Asks how many credits are left, once a voice has been made. It's free, and if the key isn't allowed to ask, nothing is shown.
+    func loadBalance() {
+        guard NarrationPrefs.on, let key = Secrets.get(.voice) else { return }
+        Task { balance = try? await Narrator.balance(key: key) }
+    }
     /// The voice this narration is spoken in. It starts as the one in Settings and can be changed for each try.
     @Published var voice = NarrationPrefs.voice
     @Published var voices: [Narrator.Voice] = []
@@ -170,14 +186,102 @@ final class NarrationJob: ObservableObject {
         player?.pause(); player = nil; playing = nil
         if let ended { NotificationCenter.default.removeObserver(ended) }; ended = nil
         guard let url, !same else { return }
-        let p = AVPlayer(url: url); player = p; playing = url
+        start(AVPlayerItem(url: url), as: url)
+    }
+    private func start(_ item: AVPlayerItem, as url: URL) {
+        let p = AVPlayer(playerItem: item); player = p; playing = url
         ended = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { [weak self] _ in Task { @MainActor in self?.play(nil) } }
         p.play()
     }
-    /// Keeps the narration that was just made.
-    func use() { guard let m = made else { return }; play(nil); made = nil; onDone(m.file, m.dropped) }
+    // Music and effects, if they're wanted.
+    @Published var wantsMusic = BackingPrefs.music { didSet { BackingPrefs.music = wantsMusic } }
+    @Published var wantsEffects = BackingPrefs.effects { didSet { BackingPrefs.effects = wantsEffects } }
+    @Published var style = BackingPrefs.style
+    /// The person's own music, used instead of having some made.
+    @Published var ownMusic: URL?
+    @Published var effects: [Narrator.Effect] = []
+    /// What went wrong with the music or the effects. The narration is kept all the same.
+    @Published var backingNote = ""
+    /// Made once and kept while other voices are tried, so they're not paid for twice.
+    private(set) var music: (from: String, file: URL)?, fx: (from: [Narrator.Effect], file: URL)?
+    private var readyEffects: [Narrator.Effect] { effects.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty && $0.start < length } }
+    private var musicSource: String { ownMusic.map { "file:" + $0.path } ?? style.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Whether making the voice will also ask for these, or they're already made.
+    var asksMusic: Bool { wantsMusic && ownMusic == nil && !musicSource.isEmpty && music?.from != musicSource }
+    var asksEffects: Bool { wantsEffects && !readyEffects.isEmpty && fx?.from != readyEffects }
+    var effectCredits: Int { Int((readyEffects.reduce(0) { $0 + $1.seconds } * Narrator.effectCredits).rounded(.up)) }
+    /// Everything to be added to the recording.
+    var sounds: [(AddedSound, URL)] {
+        guard let made else { return [] }
+        return [(.narration, made.file)] + (wantsMusic ? music.map { [(.music, $0.file)] } ?? [] : []) + (wantsEffects ? fx.map { [(.effects, $0.file)] } ?? [] : [])
+    }
+    func chooseMusic() {
+        let p = NSOpenPanel(); p.allowedContentTypes = [.audio]; p.message = "Choose music you have the right to use."
+        if p.runModal() == .OK { ownMusic = p.url }
+    }
+    /// Plays everything together, as loud as each starts out in the recording.
+    func playAll() {
+        let all = sounds
+        guard let first = all.first?.1 else { return }
+        if playing == first || all.count == 1 { play(first); return }
+        play(nil)
+        Task {
+            let comp = AVMutableComposition(), mix = AVMutableAudioMix()
+            for (kind, u) in all {
+                let a = AVURLAsset(url: u)
+                guard let t = try? await a.loadTracks(withMediaType: .audio).first, let long = try? await a.load(.duration), let to = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+                try? to.insertTimeRange(CMTimeRange(start: .zero, duration: long), of: t, at: .zero)
+                let p = AVMutableAudioMixInputParameters(track: to); p.setVolume(Float(kind.edit.volume), at: .zero); mix.inputParameters.append(p)
+            }
+            guard phase == .heard, made?.file == first else { return }
+            let item = AVPlayerItem(asset: comp); item.audioMix = mix
+            start(item, as: first)
+        }
+    }
+    /// Makes the music and effects that aren't made yet. A problem with either is noted, and the rest goes on.
+    private func makeBacking(key: String, folder: URL, still: () -> Bool) async {
+        backingNote = ""
+        var notes: [String] = []
+        func used(_ n: Int) { Usage.shared.add(credits: n); credits += n }
+        let source = musicSource
+        if wantsMusic, !source.isEmpty, music?.from != source {
+            if let m = music { try? FileManager.default.removeItem(at: m.file); music = nil }
+            step = ownMusic == nil ? "Making the music…" : "Adding your music…"
+            do {
+                let f: URL
+                if let own = ownMusic { f = try await Narrator.lay(music: own, kept: kept, cuts: cuts, duration: duration, into: folder) }
+                else { f = try await Narrator.makeMusic(source, key: key, kept: kept, cuts: cuts, duration: duration, into: folder) { if let n = $0 { used(n) } else { uncounted = true } } }
+                music = (source, f)
+            } catch { notes.append("No music: " + error.localizedDescription) }
+        }
+        guard still() else { return }
+        let want = readyEffects
+        if wantsEffects, fx?.from != want {
+            if let f = fx { try? FileManager.default.removeItem(at: f.file); fx = nil }
+            if !want.isEmpty {
+                step = "Making the sound effects…"
+                do { fx = (want, try await Narrator.makeEffects(want, key: key, kept: kept, cuts: cuts, duration: duration, into: folder, used: used)) }
+                catch { notes.append("No sound effects: " + error.localizedDescription) }
+            }
+        }
+        backingNote = notes.joined(separator: "\n")
+    }
+    @Published private(set) var step = ""
+    /// True when ElevenLabs made music without saying what it charged.
+    @Published private var uncounted = false
+
+    /// Keeps the narration that was just made, and what goes with it.
+    func use() {
+        guard let m = made else { return }
+        let all = sounds
+        play(nil); made = nil
+        if wantsMusic { music = nil }; if wantsEffects { fx = nil }
+        discard(); onDone(all, m.dropped)
+    }
     /// Throws away a narration that was made and not kept.
-    func discard() { play(nil); if let m = made { try? FileManager.default.removeItem(at: m.file) }; made = nil }
+    private func discardVoice() { play(nil); if let m = made { try? FileManager.default.removeItem(at: m.file) }; made = nil }
+    /// Throws away everything that was made and not kept.
+    func discard() { discardVoice(); [music?.file, fx?.file].compactMap { $0 }.forEach { try? FileManager.default.removeItem(at: $0) }; music = nil; fx = nil }
 
     init(asset: AVAsset, marks: [Annotation], kept: ClosedRange<Double>, cuts: [ClosedRange<Double>], duration: Double) {
         self.asset = asset; self.marks = marks; self.kept = kept; self.cuts = cuts; self.duration = duration
@@ -189,16 +293,19 @@ final class NarrationJob: ObservableObject {
         Prefs.defaults.set(want, forKey: "aiLastIntent")
         run += 1; let mine = run
         phase = .reading; progress = 0
-        let model = NarrationPrefs.model, json = NarrationPrefs.provider != .other, kind = NarrationPrefs.provider.kind, who = NarrationPrefs.provider == .other ? "The script service" : NarrationPrefs.provider.company
+        let service = NarrationPrefs.provider, model = NarrationPrefs.model, json = NarrationPrefs.provider != .other, kind = NarrationPrefs.provider.kind, who = NarrationPrefs.provider == .other ? "The script service" : NarrationPrefs.provider.company
         Task {
             do {
                 let seen = await Narrator.readings(asset, kept: kept, cuts: cuts) { [weak self] p in if self?.run == mine { self?.progress = p } }
                 guard run == mine else { return }
                 phase = .writing
                 let notes = Narrator.notes(readings: seen, marks: marks, kept: kept, cuts: cuts)
-                let got = try await Narrator.write(intent: want, notes: notes, length: length, url: url, kind, from: who, key: key, model: model, json: json)
+                let got = try await Narrator.write(intent: want, notes: notes, length: length, url: url, kind, from: who, key: key, model: model, json: json, music: wantsMusic && ownMusic == nil, effects: wantsEffects) { [weak self] t in
+                    Usage.shared.add(t, for: service)
+                    if let self { tokens = (tokens ?? Tokens(read: 0, written: 0)) + t; writer = service == .other ? "Script" : service.company }
+                }
                 guard run == mine else { return }
-                lines = got; phase = .script
+                lines = got.lines; if let m = got.music { style = m }; if wantsEffects { effects = got.effects }; phase = .script
             } catch { if run == mine { phase = .failed(error.localizedDescription) } }
         }
     }
@@ -206,14 +313,17 @@ final class NarrationJob: ObservableObject {
         let say = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !say.isEmpty, !busy, NarrationPrefs.on, let key = Secrets.get(.voice) else { return }
         run += 1; let mine = run
-        discard()
-        phase = .speaking; progress = 0
+        discardVoice()
+        phase = .speaking; progress = 0; step = "Making the voice…"
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot/narration"), voice = voice
         Task {
             do {
-                let made = try await Narrator.speak(say, voice: voice, key: key, kept: kept, cuts: cuts, duration: duration, into: folder) { [weak self] p in if self?.run == mine { self?.progress = p } }
+                let made = try await Narrator.speak(say, voice: voice, key: key, kept: kept, cuts: cuts, duration: duration, into: folder, used: { [weak self] n in Usage.shared.add(credits: n); self?.credits += n }) { [weak self] p in if self?.run == mine { self?.progress = p } }
                 guard run == mine else { try? FileManager.default.removeItem(at: made.file); return }
-                self.made = made; phase = .heard
+                self.made = made
+                await makeBacking(key: key, folder: folder) { self.run == mine }
+                guard run == mine else { return }
+                phase = .heard
             } catch { if run == mine { phase = .failed(error.localizedDescription) } }
         }
     }
@@ -223,6 +333,7 @@ final class NarrationJob: ObservableObject {
 struct NarrationView: View {
     @ObservedObject var job: NarrationJob
     @StateObject private var dictation = Dictation()
+    static let height = 540.0
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Narrate this recording").font(.title3.weight(.semibold))
@@ -236,6 +347,11 @@ struct NarrationView: View {
                 if dictation.listening || !dictation.note.isEmpty {
                     Text(dictation.listening ? "Listening… talk, then click the button again to stop." : dictation.note).font(.caption).foregroundStyle(dictation.listening ? Color.red : Color.orange).fixedSize(horizontal: false, vertical: true)
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Suggest background music", isOn: $job.wantsMusic)
+                    Toggle("Suggest sound effects", isOn: $job.wantsEffects)
+                    Text("Both are optional, and each goes on its own sound row. You can change what's suggested before anything is made.").font(.caption).foregroundStyle(.secondary)
+                }.toggleStyle(.checkbox).font(.system(size: 13))
                 if case .failed(let why) = job.phase { Label(why, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                 Text("Sent to \(NarrationPrefs.provider == .other ? "the script service" : NarrationPrefs.provider.company): what you type here, the text on screen in this recording, and what you drew. Not the video or your sound.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -249,7 +365,7 @@ struct NarrationView: View {
                 Spacer()
                 VStack(spacing: 10) {
                     if job.phase == .writing { ProgressView() } else { ProgressView(value: job.progress) }
-                    Text(job.phase == .reading ? "Reading the screen through the recording…" : job.phase == .writing ? "Waiting for the script…" : "Making the voice…").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text(job.phase == .reading ? "Reading the screen through the recording…" : job.phase == .writing ? "Waiting for the script…" : job.step).font(.system(size: 13)).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
                 Spacer()
                 HStack { Spacer(); Button("Stop") { job.stop() } }
@@ -265,10 +381,25 @@ struct NarrationView: View {
                                 Button { job.lines.removeAll { $0.id == l.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).help("Remove this line").accessibilityLabel("Remove this line")
                             }
                         }
+                        if job.wantsEffects {
+                            Divider().padding(.vertical, 4)
+                            ForEach($job.effects) { $e in
+                                HStack(alignment: .top, spacing: 8) {
+                                    TextField("", value: $e.start, format: .number.precision(.fractionLength(0...1))).frame(width: 52).multilineTextAlignment(.trailing).accessibilityLabel("Effect starts at, in seconds")
+                                    Text("s").foregroundStyle(.secondary).padding(.top, 3)
+                                    Image(systemName: "sparkles").foregroundStyle(.orange).padding(.top, 4).help("A sound effect")
+                                    TextField("", text: $e.text, prompt: Text("Describe the sound, such as a soft click")).accessibilityLabel("The sound effect")
+                                    Button { job.effects.removeAll { $0.id == e.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).help("Remove this effect").accessibilityLabel("Remove this effect")
+                                }
+                            }
+                            HStack { Button("Add a Sound Effect") { job.effects.append(.init(start: 0, text: "")) }.controlSize(.small).disabled(job.effects.count >= Narrator.mostEffects); Spacer() }
+                        }
                     }.padding(.vertical, 2)
                 }
                 voiceRow
-                Text("Make Voice sends this script to ElevenLabs: about \(job.characters.formatted()) characters of your credits each time. The video is \(Clip.stamp(job.length)) long.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                backingRow
+                Text("Make Voice sends this to ElevenLabs: about \(job.characters.formatted()) credits for the voice each time\(job.asksEffects ? ", \(job.effectCredits.formatted()) for the effects" : "")\(job.asksMusic ? ", and music, charged by its length" : ""). The video is \(Clip.stamp(job.length)) long.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                usedRow
                 HStack {
                     Button("Cancel") { job.discard(); job.onClose() }.keyboardShortcut(.cancelAction)
                     Button("Write It Again") { job.play(nil); job.phase = .intent }
@@ -279,13 +410,16 @@ struct NarrationView: View {
                 Text("Listen to it. Keep it, or choose another voice and make it again.").font(.system(size: 12.5)).foregroundStyle(.secondary)
                 Spacer()
                 VStack(spacing: 12) {
-                    Button { job.play(job.made?.file) } label: { Label(job.playing != nil && job.playing == job.made?.file ? "Stop" : "Play the Narration", systemImage: job.playing != nil && job.playing == job.made?.file ? "stop.fill" : "play.fill").padding(.horizontal, 8) }
+                    Button { job.playAll() } label: { Label(job.playing != nil && job.playing == job.made?.file ? "Stop" : job.sounds.count > 1 ? "Play It All Together" : "Play the Narration", systemImage: job.playing != nil && job.playing == job.made?.file ? "stop.fill" : "play.fill").padding(.horizontal, 8) }
                         .controlSize(.large)
-                    Text("Spoken by \(job.voiceName).").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text("Spoken by \(job.voiceName)\(job.sounds.count > 1 ? ", with " + job.sounds.dropFirst().map { $0.0.title.lowercased() }.joined(separator: " and ") : "").").font(.system(size: 13)).foregroundStyle(.secondary)
+                    if !job.backingNote.isEmpty { Text(job.backingNote).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
+                    if job.sounds.count > 1 { Text("Each goes on its own sound row, where you can mute it, fade it or change how loud it is.").font(.caption).foregroundStyle(.secondary) }
                     if (job.made?.dropped ?? 0) > 0 { Text("\(job.made?.dropped ?? 0) line\((job.made?.dropped ?? 0) == 1 ? "" : "s") didn't fit before the next one and were left out.").font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth: .infinity)
                 Spacer()
-                Text("Making it again in another voice uses about \(job.characters.formatted()) more characters of your ElevenLabs credits.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Making it again in another voice uses about \(job.characters.formatted()) more ElevenLabs credits. Music and effects are kept as they are unless you change them.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                usedRow
                 HStack {
                     Button("Cancel") { job.discard(); job.onClose() }.keyboardShortcut(.cancelAction)
                     Spacer()
@@ -294,10 +428,32 @@ struct NarrationView: View {
                 }
             }
         }
-        .padding(20).frame(width: 560, height: 420)
-        .onChange(of: job.phase) { if job.phase == .script { job.loadVoices() }; if job.phase != .intent { dictation.stop() } }
+        .padding(20).frame(width: 560, height: Self.height)
+        .onChange(of: job.phase) { if job.phase == .script { job.loadVoices() }; if job.phase == .heard { job.loadBalance() }; if job.phase != .intent { dictation.stop() } }
         .onDisappear { dictation.stop() }
         .onAppear { if job.phase == .script { job.loadVoices() } }
+    }
+    /// The music: described and made, or a file of the person's own. And whether there are effects.
+    @ViewBuilder private var backingRow: some View {
+        HStack(spacing: 8) {
+            Toggle("Music", isOn: $job.wantsMusic).toggleStyle(.checkbox)
+            if job.wantsMusic {
+                if let own = job.ownMusic {
+                    Label(own.lastPathComponent, systemImage: "music.note").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    Button("Remove") { job.ownMusic = nil }.controlSize(.small)
+                    Spacer()
+                } else {
+                    TextField("", text: $job.style, prompt: Text("Describe the music")).accessibilityLabel("What the music is like")
+                    Menu("Styles") { ForEach(BackingPrefs.styles, id: \.0) { s in Button(s.0) { job.style = s.1 } } }.fixedSize()
+                    Button("My File…") { job.chooseMusic() }.help("Use your own music instead. Nothing is sent or charged for it.")
+                }
+            } else { Spacer() }
+        }.font(.system(size: 13))
+        Toggle("Sound effects", isOn: $job.wantsEffects).toggleStyle(.checkbox).font(.system(size: 13))
+    }
+    /// What this narration has used at each service.
+    @ViewBuilder private var usedRow: some View {
+        if !job.usedText.isEmpty { Label("Used so far: " + job.usedText, systemImage: "gauge.with.dots.needle.33percent").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
     }
     /// Which voice speaks it, with a sample to hear first. Samples are ElevenLabs' own recordings and cost nothing.
     @ViewBuilder private var voiceRow: some View {

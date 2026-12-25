@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -114,3 +115,4 @@ enum RecordTest {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { picture("recording.png") }
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if !STORE || CHECKS
 import AppKit
 import AVFoundation
 
@@ -96,3 +97,4 @@ extension SelfTest {
         check(rec.phase == .idle && rec.area == nil, "cancelling lets go of the area")
     }
 }
+#endif
