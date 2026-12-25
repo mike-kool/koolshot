@@ -3,16 +3,40 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ControlHost {
     private var statusItem: NSStatusItem!
     private let capture = CaptureController()
     private let recorder = Recorder()
     private let scroller = ScrollCapture()
     private let countdown = Countdown()
     private var editors: [EditorWindowController] = []
-    private var settings: NSWindow?, welcome: NSWindow?
+    private var settings: NSWindow?, welcome: NSWindow?, help: NSWindow?
     private var sizeWindow: NSWindow?
     private var addingTo: EditorWindowController?
+    private var handles = 0
+
+    // What an AI tool may do through the control channel: the same things as the menu, without the selection screen.
+    var controlEditors: [EditorWindowController] { editors }
+    var controlPhase: Recorder.Phase { recorder.phase }
+    func controlShot(display: CGDirectDisplayID?, area: CGRect?, window: CGWindowID?) async throws -> EditorWindowController {
+        open(try await capture.take(display: display, area: area, window: window), quietly: true)
+    }
+    func controlRecord(_ area: CGRect, on screen: NSScreen) throws {
+        recorder.prepare(area, on: screen)
+        guard recorder.phase == .ready else { throw ControlTools.Problem("The recording couldn't be set up.") }
+        recorder.begin()
+    }
+    func controlStop() async throws -> EditorWindowController {
+        let before = Set(editors.map(ObjectIdentifier.init))
+        var waited = 0
+        while recorder.phase == .starting, waited < 50 { try await Task.sleep(nanoseconds: 100_000_000); waited += 1 }
+        if recorder.phase == .recording { recorder.stop() } else if recorder.phase == .ready { recorder.cancel(); throw ControlTools.Problem("The recording hadn't started, so there is nothing to open.") }
+        for _ in 0..<600 {
+            if let e = editors.first(where: { !before.contains(ObjectIdentifier($0)) && $0.model.clip != nil }) { return e }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw ControlTools.Problem("The recording stopped but didn't open. Open koolShot to see why.")
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         // The test copy must never run as if it were the app.
@@ -77,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             flowTest(URL(fileURLWithPath: CommandLine.arguments[i + 1]))
         } else {
             HotKeyCenter.shared.resume(); capture.warmUp(); recover()
+            ControlServer.shared.tools.host = self; ControlServer.shared.apply()
             if Welcome.isDue { showWelcome(nil) }
             Updates.startChecking()
         }
@@ -117,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // What was drawn while recording: listed in the layers panel, ready to change.
                 e.model.addRecorded(marks)
                 if e.model.state.marks.contains(where: { $0.tool != .camera }) { e.model.showsLayers = true }
-                if owned, !quietly { e.model.startAtCurrentSize() }
+                if owned, !quietly { e.model.startAtCurrentSize(); e.model.startLogo() }
                 show(e, unsaved: owned)
             } catch {
                 guard !quietly else { return }
@@ -232,6 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = add(menu, "Open…", #selector(openImage(_:)))
         _ = add(menu, "Show Saved Files", #selector(showFolder(_:)))
         menu.addItem(.separator())
+        _ = add(menu, "koolShot Help", #selector(showHelp(_:)))
         _ = add(menu, "Show Tour", #selector(showWelcome(_:)))
         if Updates.available { _ = add(menu, "Check for Updates…", #selector(checkForUpdates(_:))) }
         // Telling someone about koolShot: the Mac's own share menu (Messages, Mail, AirDrop and the rest), or the link on the clipboard.
@@ -356,6 +382,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings?.makeKeyAndOrderFront(nil)
     }
 
+    /// Help: short answers to "how do I…", with a search box.
+    @objc func showHelp(_ s: Any?) {
+        if help == nil { help = Help.make(onTour: { [weak self] in self?.showWelcome(nil) }, onSettings: { [weak self] in self?.showSettings(nil) }) }
+        NSApp.activate(ignoringOtherApps: true)
+        help?.makeKeyAndOrderFront(nil)
+    }
     /// The tour. It opens by itself only the first time koolShot runs.
     @objc func checkForUpdates(_ s: Any?) { Updates.check(quietly: false) }
     @objc func showWelcome(_ s: Any?) {
@@ -409,15 +441,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bringForward(e)
     }
 
-    private func open(_ shot: Shot, copy: Bool = true) {
+    @discardableResult private func open(_ shot: Shot, copy: Bool = true, quietly: Bool = false) -> EditorWindowController {
         let e = EditorWindowController(image: shot.image, scale: shot.scale, screen: shot.screen)
-        if copy { e.model.startAtCurrentSize() }
-        show(e, unsaved: copy)
+        if copy { e.model.startAtCurrentSize(); e.model.startLogo() }
+        show(e, unsaved: copy, quietly: quietly)
         // A new capture is kept among the recent ones, in case it's closed without saving.
         if copy { let state = e.model.state; Task { e.recent = await Recents.add(shot.image, scale: shot.scale, state: state) } }
-        if copy, Prefs.copyOnCapture { e.copyImage() }
+        if copy, Prefs.copyOnCapture, !quietly { e.copyImage() }
+        return e
     }
-    private func show(_ e: EditorWindowController, unsaved: Bool) {
+    private func show(_ e: EditorWindowController, unsaved: Bool, quietly: Bool = false) {
+        handles += 1; e.handle = "c\(handles)"
         e.onClose = { [weak self] c in
             if let r = c.recent, c.model.clip == nil {
                 let state = c.model.state, scale = c.model.scale, look = c.model.png.flatMap { NSBitmapImageRep(data: $0)?.cgImage }
@@ -430,7 +464,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         e.onNarrated = { [weak self] e, sound, dropped in self?.addNarration(sound, to: e, dropped: dropped) }
         editors.append(e)
         NSApp.setActivationPolicy(.regular) // in the Dock and ⌘-Tab only while an editor is open
-        bringForward(e)
+        // One an AI tool asked for opens behind whatever the person is doing, so it doesn't take over or get into the next capture.
+        if quietly { e.window?.orderBack(nil) } else { bringForward(e) }
         if unsaved { e.model.markUnsaved() }
     }
 
@@ -469,6 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                      ("Select All", #selector(NSText.selectAll(_:)), "a", .command)])
         sub("View", [("Zoom In", #selector(EditorWindowController.zoomIn(_:)), "=", .command), ("Zoom Out", #selector(EditorWindowController.zoomOut(_:)), "-", .command),
                      ("Actual Size", #selector(EditorWindowController.zoomActual(_:)), "0", .command), ("Fit in Window", #selector(EditorWindowController.zoomToFit(_:)), "9", .command)])
+        sub("Help", [("koolShot Help", #selector(showHelp(_:)), "?", .command), ("Show Tour", #selector(showWelcome(_:)), "", [])])
         return main
     }
 }

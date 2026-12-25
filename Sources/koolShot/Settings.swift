@@ -69,10 +69,11 @@ enum SettingsWindow {
     static let size = CGSize(width: 520, height: 400), tall: CGFloat = 780
     static let tabs: [(title: String, symbol: String, view: AnyView)] = [
         ("General", "gearshape", AnyView(GeneralSettings())), ("Screenshots", "camera.viewfinder", AnyView(ScreenshotSettings())),
-        ("Recording", "record.circle", AnyView(RecordingSettings())), ("Camera", "video", AnyView(CameraSettings())), ("Sizes", "aspectratio", AnyView(SizeSettings())),
+        ("Recording", "record.circle", AnyView(RecordingSettings())), ("Camera", "video", AnyView(CameraSettings())), ("Logos", "seal", AnyView(LogoSettings())), ("Sizes", "aspectratio", AnyView(SizeSettings())),
         ("Hotkeys", "keyboard", AnyView(HotKeySettings()))]
         + (NarrationFeature.included ? [("AI Narration", "waveform.badge.exclamationmark", AnyView(NarrationSettings()))] : [])
-    static func height(_ tab: Int) -> CGFloat { tabs[tab].title == "Recording" ? tall : tabs[tab].title == "Camera" ? 440 : tabs[tab].title == "General" ? 620 : tabs[tab].title == "Screenshots" ? 600 : tabs[tab].title == "AI Narration" ? 640 : size.height }
+        + (ControlFeature.included ? [("AI Control", "wand.and.stars", AnyView(ControlSettings()))] : [])
+    static func height(_ tab: Int) -> CGFloat { tabs[tab].title == "Recording" ? tall : tabs[tab].title == "Camera" ? 440 : tabs[tab].title == "General" ? 620 : tabs[tab].title == "Screenshots" ? 600 : tabs[tab].title == "AI Narration" ? 640 : tabs[tab].title == "AI Control" ? 520 : tabs[tab].title == "Logos" ? 520 : size.height }
     static func page(_ v: AnyView, _ height: CGFloat) -> some View { v.formStyle(.grouped).frame(width: size.width, height: height) }
 
     /// Makes the window fit whichever tab is open.

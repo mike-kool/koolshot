@@ -38,6 +38,8 @@ enum Project {
         var angle: Double, grow: Double, span: [Double]?
         /// From the layers list. Left out when they're off, so older projects read the same.
         var hidden: Bool?, locked: Bool?
+        /// A picture from the logo library, with its name. Left out otherwise.
+        var logo: String?
     }
     enum Problem: LocalizedError {
         case newer, damaged(String)
@@ -59,9 +61,11 @@ enum Project {
              sounds: state.sounds.map { Sound(volume: $0.volume, muted: $0.muted, span: pair($0.span), fadeIn: $0.fadeIn, fadeOut: $0.fadeOut) },
              marks: state.marks.map { m in
                  let c = m.color.usingColorSpace(.sRGB) ?? .black
-                 return Mark(id: m.id, tool: m.tool.rawValue, points: m.points.map { [$0.x, $0.y] }, color: [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent],
+                 var k = Mark(id: m.id, tool: m.tool.rawValue, points: m.points.map { [$0.x, $0.y] }, color: [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent],
                              level: m.level, text: m.text, number: m.number, fill: m.fill.rawValue, look: m.look.rawValue,
                              image: m.image == nil ? nil : "images/\(m.id.uuidString).png", angle: m.angle, grow: m.grow, span: pair(m.span), hidden: m.hidden ? true : nil, locked: m.locked ? true : nil)
+                 if m.logo { k.logo = m.text; k.text = "" }
+                 return k
              }, camera: camera)
         if !state.cuts.isEmpty { f.cuts = state.cuts.map { [$0.lowerBound, $0.upperBound] } }
         return f
@@ -144,6 +148,7 @@ enum Project {
             if tool == .image {
                 guard let name = m.image, let image = load(try inside(name)) else { continue }
                 a.image = image
+                if let name = m.logo { a.logo = true; a.text = name }
             }
             state.marks.append(a)
         }

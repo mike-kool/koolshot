@@ -39,6 +39,19 @@ You can change these, or turn them off, in Settings (⌘, or the gear in the edi
 - ⌘C copies the finished picture. You can also pin it on screen, or drag it out into another app.
 - You can copy the text in a picture, add another capture below the first, or put a backdrop behind it.
 
+## Your logo
+
+- The Logo button in the editor (the seal) keeps a library of your pictures: a company logo, a badge, anything
+  you use often. **Add Pictures…** saves as many as you like.
+- Pick one to put it on the capture. Drag it anywhere; drag a corner to make it bigger or smaller.
+- On a recording it shows for the whole video.
+- In Settings under Logos you can choose one to be on every new capture, with its corner and size.
+
+## Help
+
+⌘? opens koolShot Help: short step-by-step answers with a search box. It is also in the menu bar menu and
+behind the question mark in the editor. Nothing is fetched; it is all inside the app.
+
 ## Keeping a series the same size
 
 Pick a size and every new screenshot and recording uses it until you change it.
@@ -101,9 +114,13 @@ A size you picked yourself is always kept. Set the default, or stop it asking, u
 Blur softens and pixelates what's under it, but no blur is a guarantee. For anything that matters, cover it with a **solid** rectangle.
 In a video, a blur stays in one place. If the page scrolls, what you hid can move out from under it, so watch the video before you share it.
 
+## Driving it from an AI tool
+
+Claude, or any other AI tool that speaks MCP, can take screenshots and recordings with koolShot, mark them up and save them. It's off until you turn it on in Settings, under AI Control, and it stays on your Mac: no account, no server online. See [AI control](docs/ai-control.md).
+
 ## Privacy
 
-koolShot has no account and no analytics, and it never connects to the internet. Reading text from a picture happens on your Mac.
+koolShot has no account and no analytics. It goes online only to check koolshot.app for a newer version, and for AI narration if you turn that on with your own keys. AI control listens on your Mac only. Reading text from a picture happens on your Mac.
 It keeps a small log of capture timings and app names, never what's on your screen, in `~/Library/Logs/koolShot.log`. The sandboxed app, which is what `build.sh` makes, only does this after `defaults write com.mikekool.koolshot log -bool true`, and keeps it in its own container.
 
 ## Requirements

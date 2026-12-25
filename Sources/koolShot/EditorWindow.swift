@@ -130,6 +130,7 @@ struct EditorToolbar: View {
                 gap
                 if model.clip == nil { Button { model.onAddCapture() } label: { icon("plus.viewfinder") }.help("Add another capture below this one").accessibilityLabel("Add capture") }
                 Button { model.onPasteImage() } label: { icon("photo.badge.plus") }.help("Paste a picture (⌘V)").accessibilityLabel("Paste picture")
+                LogoMenu(model: model)
                 Menu {
                     Button("None") { model.pick(backdrop: -1) }
                     ForEach(Renderer.backdrops.indices, id: \.self) { i in Button(Renderer.backdrops[i].name) { model.pick(backdrop: i) } }
@@ -213,6 +214,7 @@ struct EditorToolbar: View {
                 if model.clip != nil, NarrationPrefs.on {
                     Button { model.onNarrate() } label: { icon("waveform.badge.mic") }.help("Narrate this recording with AI").accessibilityLabel("Narrate")
                 }
+                Button { (NSApp.delegate as? AppDelegate)?.showHelp(nil) } label: { icon("questionmark.circle") }.help("koolShot Help").accessibilityLabel("Help")
                 Button { model.showsLayers.toggle() } label: { icon("square.3.layers.3d", on: model.showsLayers) }
                     .help(model.showsLayers ? "Hide the layers list" : "Show the layers list: every mark, to reorder, hide or lock").accessibilityLabel("Layers")
                 Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { icon("gearshape") }.help("Settings (⌘,)").accessibilityLabel("Settings")
@@ -239,6 +241,27 @@ struct EditorToolbar: View {
     }
 }
 
+/// The Logo button: pick one of your saved pictures to put on this capture.
+struct LogoMenu: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject private var logos = Logos.shared
+    var body: some View {
+        Menu {
+            ForEach(logos.items) { i in Button(i.name) { if !model.addLogo(i.name) { model.status = "That picture couldn't be read" } } }
+            if !logos.items.isEmpty { Divider() }
+            Button("Add Pictures…") { if let n = logos.choose().first { model.addLogo(n) } }
+            if !model.logoMarks.isEmpty { Button(model.logoMarks.count == 1 ? "Remove the Logo" : "Remove All Logos") { model.removeLogos() } }
+            Divider()
+            Button("Logo Settings…") { (NSApp.delegate as? AppDelegate)?.showSettings(nil) }
+            Button("How Logos Work") { (NSApp.delegate as? AppDelegate)?.showHelp(nil) }
+        } label: {
+            Image(systemName: "seal").font(.system(size: 14, weight: .medium)).frame(width: 28, height: 26).contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Put your logo, or another saved picture, on this capture").accessibilityLabel("Logo")
+    }
+}
+
 final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let model: EditorModel
     let canvas: CanvasView
@@ -249,6 +272,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private(set) var narration: NarrationJob?
     /// Where this screenshot is kept among the recent captures, if it is.
     var recent: URL?
+    /// What an AI tool calls this capture.
+    var handle = ""
     var onAddCapture: (EditorWindowController) -> Void = { _ in }
 
     let timeline: TimelineView?
@@ -575,6 +600,32 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         guard let data = jpeg ? model.picture?.jpeg(scale: model.scale) : model.png else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: url)
         model.exported("Saved \(url.lastPathComponent)")
+    }
+
+    /// Saving asked for by an AI tool: into the save folder, with no questions asked.
+    func saveQuietly(format: String?, name: String?, into place: URL? = nil) async throws -> URL {
+        typealias Problem = ControlTools.Problem
+        canvas.commitText()
+        let video = model.clip != nil, folder = place ?? Prefs.folder(video: video).url, f = (format ?? "").lowercased()
+        guard (video ? ["", "mp4", "mov", "gif"] : ["", "png", "jpg", "jpeg"]).contains(f) else {
+            throw Problem(video ? "A recording saves as mp4, mov or gif." : "A screenshot saves as png or jpg.")
+        }
+        let kind = video ? (f.isEmpty ? VideoFormat.standard : VideoFormat(rawValue: f) ?? .mp4) : .mp4
+        let ext = video ? kind.ext : f.isEmpty ? (Prefs.jpeg ? "jpg" : "png") : f == "jpeg" ? "jpg" : f
+        // A name only: never a path out of the folder.
+        var base = (name ?? "").components(separatedBy: CharacterSet(charactersIn: "/:\\\0\n\r")).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        while base.hasPrefix(".") || base.hasPrefix(" ") { base.removeFirst() }
+        if base.isEmpty { base = Self.fileName(video: video) }
+        base = String(base.prefix(120))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var url = folder.appendingPathComponent(base + "." + ext), n = 2
+        while FileManager.default.fileExists(atPath: url.path) { url = folder.appendingPathComponent("\(base) \(n).\(ext)"); n += 1 }
+        guard video else { try write(to: url); return url }
+        guard !saving else { throw Problem("It's already being saved.") }
+        let p = plan(Optimize.standard, Optimize.megabytes, kind)
+        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in saveVideo(to: url, plan: p) { c.resume(returning: $0) } }
+        guard ok else { throw Problem("The video couldn't be saved.") }
+        return url
     }
 
     /// Draws the marks into the video. It's written elsewhere first, so a half-finished file never turns up in the folder.

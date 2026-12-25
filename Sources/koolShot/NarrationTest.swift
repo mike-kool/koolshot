@@ -215,6 +215,6 @@ extension SelfTest {
         cap.overlays.first?.overlay.cancelOperation(nil); pause(0.1)
         Updates.copyLink()
         check(NSPasteboard.general.string(forType: .string) == "https://koolshot.app" && Updates.shareItems.count == 2, "Copy Link to koolShot puts the site's address on the clipboard")
-        check(SettingsWindow.tabs.last?.title == "AI Narration", "AI narration has a Settings tab of its own, after the others")
+        check(Array(SettingsWindow.tabs.map(\.title).suffix(2)) == ["AI Narration", "AI Control"], "AI narration and AI control each have a Settings tab of their own, after the others")
     }
 }

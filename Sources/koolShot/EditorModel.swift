@@ -302,8 +302,8 @@ final class EditorModel: ObservableObject {
 
     /// What a click lands on, in the order things are drawn.
     func topmost(at p: CGPoint) -> Annotation? {
-        func layer(_ t: Tool) -> Int { t == .image ? 0 : t == .blur ? 1 : t == .spotlight ? 2 : t == .camera ? 4 : 3 }
-        return (0...4).reversed().lazy.compactMap { l in self.visibleMarks.last { layer($0.tool) == l && !$0.locked && $0.hit(p, scale: self.scale) } }.first
+        func layer(_ m: Annotation) -> Int { m.logo ? 3 : m.tool == .image ? 0 : m.tool == .blur ? 1 : m.tool == .spotlight ? 2 : m.tool == .camera ? 4 : 3 }
+        return (0...4).reversed().lazy.compactMap { l in self.visibleMarks.last { layer($0) == l && !$0.locked && $0.hit(p, scale: self.scale) } }.first
     }
 
     /// Adds a picture: in the middle, or below everything with the page grown to fit.
@@ -324,6 +324,8 @@ final class EditorModel: ObservableObject {
         tool = .select
         selected = m.id
     }
+    /// Adds a mark that shows for the whole of a recording, not just a few seconds.
+    func addWhole(_ m: Annotation) { state.marks.append(m) }
     private func restyle(_ tools: [Tool]? = nil, _ change: (inout Annotation) -> Void) {
         let marks = selectedMarks.filter { m in tools?.contains(m.tool) ?? ![.blur, .spotlight, .image, .camera].contains(m.tool) }
         guard !marks.isEmpty else { return }

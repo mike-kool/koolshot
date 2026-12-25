@@ -171,7 +171,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         return CGRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height)
     }
 
-    private func begin() {
+    func begin() {
         guard let (px, r, screen, folder) = chosen else { return }
         held = nil
         // Locked in from here: the handles go, and "same area again" means this one.

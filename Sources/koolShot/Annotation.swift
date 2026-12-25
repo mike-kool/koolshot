@@ -89,6 +89,8 @@ struct Annotation: Identifiable {
     var fill = Fill.outline
     var look = TextLook.plain
     var image: CGImage?
+    /// A picture from the logo library: drawn on top of the capture like any other mark, where a pasted picture is part of the page.
+    var logo = false
     /// Clockwise turn around the middle, in radians.
     var angle: CGFloat = 0
     /// How much the line or letter size has been scaled by dragging a corner.
@@ -107,7 +109,7 @@ struct Annotation: Identifiable {
         switch tool {
         case .text: text.isEmpty ? "Text" : "“\(text.prefix(18))\(text.count > 18 ? "…" : "")”"
         case .counter: "Step \(number)"
-        case .image: "Picture"
+        case .image: logo ? (text.isEmpty ? "Logo" : "Logo: \(text.prefix(16))") : "Picture"
         case .camera: "Camera"
         default: tool.title
         }
@@ -355,7 +357,7 @@ final class Renderer {
         // Blur and spotlight go under every other mark, so arrows and labels stay sharp.
         drawBase(marks)
         drawSpotlights(marks.filter { $0.tool == .spotlight }, page: page)
-        for m in marks where ![.blur, .spotlight, .image, .camera].contains(m.tool) && m.id != hidden {
+        for m in marks where (![.blur, .spotlight, .image, .camera].contains(m.tool) || m.logo) && m.id != hidden {
             if m.tool == .magnifier { drawMagnifier(m, marks) } else { drawMark(m) }
         }
         // The camera sits on top of everything, as it does in the saved video.
@@ -381,7 +383,7 @@ final class Renderer {
     }
 
     private func drawBase(_ marks: [Annotation]) {
-        let images = marks.filter { $0.tool == .image }, blurs = marks.filter { $0.tool == .blur }
+        let images = marks.filter { $0.tool == .image && !$0.logo }, blurs = marks.filter { $0.tool == .blur }
         drawPictures(images)
         guard !blurs.isEmpty, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let (hiddenPicture, area) = pixelated(images)
@@ -463,6 +465,7 @@ final class Renderer {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         turnContext(ctx, m)
+        if m.logo, let i = m.image { paint(NSImage(cgImage: i, size: .zero), in: rectBetween(first, last)); return }
         let w = m.strokeWidth(scale)
         ctx.setStrokeColor(m.color.cgColor)
         ctx.setFillColor(m.color.cgColor)

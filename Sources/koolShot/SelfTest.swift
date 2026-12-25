@@ -496,6 +496,7 @@ enum SelfTest {
         re.model.undo()
         check(re.model.state.marks.isEmpty, "one Undo brings it back")
         re.close()
+            controlChecks(output)
             print(failures == 0 ? "Text checks passed" : "\(failures) failed")
             return failures == 0 ? 0 : 1
         }
@@ -739,6 +740,8 @@ enum SelfTest {
         settingsChecks(output)
         projectChecks(output)
         scrollChecks(output)
+        controlChecks(output)
+        logoChecks(output)
         recentChecks(output)
         countdownChecks(output)
         redactChecks()

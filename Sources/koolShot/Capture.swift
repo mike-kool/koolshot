@@ -216,6 +216,34 @@ final class CaptureController {
         NSAlert(error: error).runModal()
     }
 
+    /// A capture asked for by an AI tool: nothing to select, and koolShot's own windows are left out.
+    func take(display: CGDirectDisplayID?, area: CGRect?, window: CGWindowID?) async throws -> Shot {
+        typealias Problem = ControlTools.Problem
+        func part(_ d: FrozenDisplay) throws -> Shot {
+            guard let r = area else { return Shot(image: d.image, scale: d.scale, screen: d.screen) }
+            guard let img = Self.crop(d.image, points: r, scale: d.scale) else { throw Problem("That area is off the screen.") }
+            return Shot(image: img, scale: d.scale, screen: d.screen)
+        }
+        if let fakeScreens {
+            guard let d = await fakeScreens().first(where: { display == nil || $0.id == display }) else { throw Problem("That screen wasn't found.") }
+            return try part(d)
+        }
+        guard CGPreflightScreenCaptureAccess() else {
+            throw Problem("koolShot isn't allowed to record the screen yet. Ask the person to take one screenshot in koolShot by hand and allow it in System Settings, under Privacy & Security, Screen & System Audio Recording.")
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        if let window {
+            guard let w = content.windows.first(where: { $0.windowID == window }) else { throw Problem("There's no window \(window) on screen. list_windows shows the ones there are.") }
+            let filter = SCContentFilter(desktopIndependentWindow: w)
+            return Shot(image: try await Self.grab(filter), scale: CGFloat(filter.pointPixelScale), screen: NSScreen.main)
+        }
+        let own = Set(NSApp.windows.filter { $0.isVisible && !($0 is PinPanel) }.map { CGWindowID($0.windowNumber) })
+        var shot: FrozenDisplay?
+        try await freeze(content, only: display ?? CGMainDisplayID(), without: own) { shot = $0 }
+        guard let shot else { throw Problem("That screen couldn't be captured.") }
+        return try part(shot)
+    }
+
     private func freeze(_ content: SCShareableContent, only: CGDirectDisplayID?, without own: Set<CGWindowID> = [],
                         each: (FrozenDisplay) -> Void) async throws {
         var any = false
