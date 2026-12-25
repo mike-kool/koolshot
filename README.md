@@ -1,0 +1,137 @@
+<img src="docs/icon.png" alt="koolShot icon" width="96">
+
+# koolShot
+
+Take a screenshot or record your screen on a Mac, mark it up right away, and save it when you're ready.
+
+- **Press a hotkey, drag, let go.** The editor opens with your capture in it.
+- **Nothing goes into your save folder until you click Save.**
+- **Record the screen, then draw on the video.** Each mark shows only when you want it to.
+
+![Marking up a screenshot](docs/screenshot-editor.png)
+
+## Hotkeys
+
+You can change these, or turn them off, in Settings (⌘, or the gear in the editor). Settings also has the folders for screenshots and recordings, PNG or JPEG, sound, the pointer, your own sizes, and what happens after a capture or a save.
+
+| Keys | What it does |
+| --- | --- |
+| ⌃⇧4 | Capture an area, or click a window |
+| ⌃⇧6 | Capture the same area again |
+| ⌃⇧3 | Capture the whole screen |
+| ⌃⇧5 | Choose an area to record; press again to start, and again to stop |
+
+## Marking up
+
+| Tool | Key | Tool | Key |
+| --- | --- | --- | --- |
+| Select | V | Text | T |
+| Crop | C | Number | N |
+| Arrow | A | Blur | B |
+| Line | L | Spotlight | S |
+| Rectangle | R | Magnifier | M |
+| Oval | O | Ruler | U |
+| Pen | P | Highlighter | H |
+
+- Keys 1 to 8 pick a color; `[` and `]` change the size.
+- With Select, drag a mark to move it, drag a corner to scale it, or drag the round knob to rotate it.
+- Shift-click or drag a box to select several marks. ⌘D duplicates them.
+- ⌘C copies the finished picture. You can also pin it on screen, or drag it out into another app.
+- You can copy the text in a picture, add another capture below the first, or put a backdrop behind it.
+
+## Keeping a series the same size
+
+Pick a size and every new screenshot and recording uses it until you change it.
+
+- Choose it with ← and → while capturing, from the menu bar, or from the size in the editor's toolbar.
+- With a width and a height, such as 1280×720, the selection keeps that shape. Click to capture the box, or drag to choose how much fits in it. It comes out at exactly that size.
+- With only a width, or a percentage, you can capture any shape. Nothing is ever stretched.
+- **Add My Own Size…** saves a size you use often, with a name if you like.
+
+To capture the exact same spot again, press ⌃⇧6. koolShot's own editor windows are left out of the picture, so they can stay open.
+To record that spot, press ⌃⇧5 and then R.
+
+Whole-screen captures, backdrops and opened files can have a different shape, so they're made to fit inside the size.
+
+## Recording
+
+1. Press ⌃⇧5 and choose an area. Return chooses the whole screen.
+2. Click **Record**, then **Stop**. The controls don't appear in the video.
+3. Go to a moment in the video and draw. A new mark shows for three seconds; drag its bar to change that.
+4. Drag the orange ends to trim, then save.
+
+When you save a recording you choose its format:
+
+| Format | Use it for |
+|---|---|
+| **MP4** | Sharing anywhere. Plays on the web, Windows and phones. |
+| **MP4, smaller** | A smaller file at the same quality (HEVC). Some older PCs and web tools can't play it. |
+| **MOV** | Editing in Final Cut, Premiere or iMovie. The microphone and the computer's audio stay on separate tracks. |
+| **GIF** | A silent, looping picture for documentation and chat. A minute at most. |
+
+The default is under **Recording** in Settings.
+
+## Projects
+
+Saving a picture or video bakes the markup in. To keep it editable, save a **project** instead: click the project button beside the gear, or choose **File › Save Project…** (⌥⌘S).
+
+A project is one `.koolshot` file holding the untouched screenshot or recording, anything you pasted in, and your marks, crop, backdrop, size, trim and sound changes. Open it again with **File › Open…** or by double-clicking it, change anything, and save a picture or video from it in any format, as often as you like. Saving the project again goes to the same file without asking.
+
+Undo history isn't kept in a project. A recording's project is as big as the recording.
+
+![Marking up a video](docs/video-editor.png)
+
+The two switches beside **Record** add your microphone and the computer's audio. Both start off, and koolShot remembers your choice. Set them before you click **Record**. The first time you turn on the microphone, macOS asks for permission.
+
+koolShot takes what your speakers are playing out of the microphone, so your voice and the computer's audio stay separate without headphones. It needs about a second to settle at the start of a sound, and macOS turns the computer's audio down somewhat while it works. You can switch it off under **Recording** in Settings.
+
+In the editor, the microphone and the computer's audio each have their own row. You can mute one or both, set each volume from 0 to 200%, drag the ends to trim just that sound, and fade it in or out from the menu by its name. They're mixed together only when you save.
+
+When you save a video, koolShot asks what it's for:
+
+- **Best quality** keeps full detail.
+- **Share online** goes up to 1080p.
+- **Small file** goes up to 720p.
+- **Under a size limit** fits the megabytes you type in.
+
+A size you picked yourself is always kept. Set the default, or stop it asking, under **Recording** in Settings.
+
+## Hiding private information
+
+Blur softens and pixelates what's under it, but no blur is a guarantee. For anything that matters, cover it with a **solid** rectangle.
+In a video, a blur stays in one place. If the page scrolls, what you hid can move out from under it, so watch the video before you share it.
+
+## Privacy
+
+koolShot has no account and no analytics, and it never connects to the internet. Reading text from a picture happens on your Mac.
+It keeps a small log of capture timings and app names, never what's on your screen, in `~/Library/Logs/koolShot.log`. The sandboxed app, which is what `build.sh` makes, only does this after `defaults write com.mikekool.koolshot log -bool true`, and keeps it in its own container.
+
+## Requirements
+
+macOS 15 or later, on a Mac with Apple silicon. The first time, macOS asks you to allow Screen Recording; then quit koolShot and open it again.
+
+## Building it
+
+You need Xcode with Swift 5.9 or later.
+
+```bash
+./build.sh        # makes dist/koolShot.app
+./build.sh test   # also runs the editor checks
+```
+
+Two more sets of checks run on their own, and neither needs screen permission:
+
+```bash
+KOOLSHOT_TEST=video .build/release/koolShot --selftest .build/st-video
+KOOLSHOT_TEST=text .build/release/koolShot --selftest .build/st-text
+KOOLSHOT_TEST=speed .build/release/koolShot --selftest .build/st-speed   # timings
+scripts/sandboxtest.sh   # what the App Store sandbox allows
+```
+
+Without an Apple Development certificate the app is signed for your Mac only, and macOS asks for Screen Recording again after each build.
+
+## License
+
+Licensed under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer.
+Unless you say otherwise, anything you contribute is licensed the same way.
+The icon is drawn by `scripts/icon.swift` and is covered by the same licenses.

@@ -1,0 +1,654 @@
+import AppKit
+import Combine
+import SwiftUI
+
+private final class CenteringClipView: NSClipView {
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        var r = super.constrainBoundsRect(proposed)
+        guard let doc = documentView else { return r }
+        if r.width > doc.frame.width { r.origin.x = (doc.frame.width - r.width) / 2 }
+        if r.height > doc.frame.height { r.origin.y = (doc.frame.height - r.height) / 2 }
+        return r
+    }
+}
+
+private struct ReadoutView: View {
+    @ObservedObject var readout: Readout
+    let model: EditorModel
+    let page: CGSize
+    let chosen: OutputSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Circle().fill(readout.color.map(Color.init(nsColor:)) ?? .clear)
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.3))).frame(width: 14, height: 14)
+                stat(readout.color?.hex ?? "–", "Tab to copy", 62)
+            }
+            SizeMenu(model: model, page: page, chosen: chosen)
+            Menu {
+                Button("Fit in Window") { model.onZoom(nil) }
+                ForEach([50, 100, 200, 400], id: \.self) { z in Button("\(z)%") { model.onZoom(CGFloat(z) / 100) } }
+            } label: { Text("\(Int((readout.zoom * 100).rounded()))%").monospacedDigit() }
+                .menuStyle(.borderlessButton).fixedSize().help("Zoom")
+        }
+    }
+    private func stat(_ value: String, _ name: String, _ width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(value).font(.system(size: 11, weight: .medium).monospacedDigit())
+            Text(name).font(.system(size: 9)).foregroundStyle(.secondary)
+        }.frame(width: width, alignment: .leading)
+    }
+}
+
+/// Drag this into Finder, Mail or a chat to drop the marked-up picture there.
+private struct DragOut: NSViewRepresentable {
+    let model: EditorModel
+    func makeNSView(context: Context) -> DragOutView { DragOutView(model: model) }
+    func updateNSView(_ v: DragOutView, context: Context) {}
+}
+final class DragOutView: NSView, NSDraggingSource {
+    let model: EditorModel
+    init(model: EditorModel) {
+        self.model = model
+        super.init(frame: CGRect(x: 0, y: 0, width: 30, height: 28))
+        let icon = NSImageView(image: NSImage(systemSymbolName: "square.and.arrow.up.on.square", accessibilityDescription: "Drag picture out")!)
+        icon.frame = bounds; icon.autoresizingMask = [.width, .height]
+        icon.unregisterDraggedTypes()
+        addSubview(icon)
+        toolTip = "Drag this to drop the picture into another app"
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {
+        guard let picture = model.picture, let png = picture.png(scale: model.scale) else { return }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot")
+        let url = folder.appendingPathComponent(EditorWindowController.fileName() + ".png")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png.write(to: url)
+        } catch { model.status = "Couldn't drag the picture"; return }
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let k = 120 / CGFloat(max(picture.width, picture.height))
+        let size = CGSize(width: CGFloat(picture.width) * k, height: CGFloat(picture.height) * k), p = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height),
+                              contents: NSImage(cgImage: picture, size: size))
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
+/// A picture that floats above other windows. Double-click or press Esc to close it.
+final class PinPanel: NSPanel {
+    private static var open: [PinPanel] = []
+    init(image: CGImage, scale: CGFloat, near: NSRect) {
+        let size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        let k = min(1, 700 / size.width, 500 / size.height)
+        super.init(contentRect: CGRect(x: near.midX - size.width * k / 2, y: near.midY - size.height * k / 2, width: size.width * k, height: size.height * k),
+                   styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isMovableByWindowBackground = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        contentAspectRatio = size
+        let v = PinView(frame: CGRect(origin: .zero, size: frame.size))
+        v.image = NSImage(cgImage: image, size: size)
+        v.imageScaling = .scaleProportionallyUpOrDown
+        v.toolTip = "Double-click to close"
+        contentView = v
+        Self.open.append(self)
+    }
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { close() }
+    override func close() { super.close(); Self.open.removeAll { $0 === self } }
+}
+private final class PinView: NSImageView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func mouseDown(with event: NSEvent) { if event.clickCount == 2 { window?.close() } else { window?.performDrag(with: event) } }
+}
+
+struct EditorToolbar: View {
+    static let height: CGFloat = 84
+    @ObservedObject var model: EditorModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                // Pictures have a bigger Copy button beside Save.
+                if model.clip != nil { Button { model.onCopy() } label: { icon("doc.on.doc") }.help("Copy this frame with markup (⌘C)").accessibilityLabel("Copy this frame") }
+                Button { model.onPin() } label: { icon("pin") }.help("Pin on top of other windows").accessibilityLabel("Pin")
+                if model.clip == nil { DragOut(model: model).frame(width: 30, height: 28) }
+                gap
+                // Zooming in is for recordings.
+                ForEach(Tool.buttons.filter { $0 != .zoom || model.clip != nil }, id: \.self) { t in
+                    Button { model.tool = t } label: { icon(t.symbol, on: model.tool == t) }
+                        .help("\(t.title) (\(t.key.uppercased()))").accessibilityLabel(t.title)
+                }
+                gap
+                if model.clip == nil { Button { model.onAddCapture() } label: { icon("plus.viewfinder") }.help("Add another capture below this one").accessibilityLabel("Add capture") }
+                Button { model.onPasteImage() } label: { icon("photo.badge.plus") }.help("Paste a picture (⌘V)").accessibilityLabel("Paste picture")
+                Menu {
+                    Button("None") { model.pick(backdrop: -1) }
+                    ForEach(Renderer.backdrops.indices, id: \.self) { i in Button(Renderer.backdrops[i].name) { model.pick(backdrop: i) } }
+                } label: { Image(systemName: "photo.artframe") }
+                    .menuStyle(.borderlessButton).frame(width: 40).help("Backdrop").accessibilityLabel("Backdrop")
+                Button { model.onReadText() } label: { icon("text.viewfinder") }.help("Copy the text in this picture").accessibilityLabel("Copy text from picture")
+                Button { model.onRedact() } label: { icon("eye.slash") }.help("Find and blur email addresses, keys, passwords and long numbers").accessibilityLabel("Blur private text")
+                Spacer(minLength: 8)
+                ReadoutView(readout: model.readout, model: model,
+                            page: model.outer.integral.size, chosen: model.state.size)
+            }.frame(height: 44)
+            Divider()
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    ForEach(EditorModel.palette.indices, id: \.self) { i in
+                        Button { model.pick(color: i) } label: {
+                            Circle().fill(Color(nsColor: EditorModel.palette[i]))
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+                                .frame(width: 16, height: 16).padding(3)
+                                .overlay(Circle().strokeBorder(model.colorIndex == i ? Color.accentColor : .clear, lineWidth: 2))
+                                .contentShape(Rectangle())
+                        }
+                        .help("Color \(i + 1) (\(i + 1))").accessibilityLabel("Color \(i + 1)")
+                    }
+                }
+                Divider().frame(height: 20)
+                HStack(spacing: 2) {
+                    ForEach(0..<3, id: \.self) { l in
+                        Button { model.pick(level: l) } label: {
+                            Circle().fill(Color.primary).frame(width: [5, 9, 13][l], height: [5, 9, 13][l]).frame(width: 26, height: 26)
+                                .background(model.level == l ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }
+                        .help(["Small", "Medium", "Large"][l] + " ([ and ])").accessibilityLabel(["Small", "Medium", "Large"][l])
+                    }
+                }
+                Divider().frame(height: 20)
+                HStack(spacing: 2) {
+                    ForEach(TextLook.allCases, id: \.self) { l in
+                        Button { model.pick(look: l) } label: {
+                            Image(systemName: l.symbol).frame(width: 26, height: 26)
+                                .background(model.look == l ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }.help("Text: \(l.title)").accessibilityLabel("Text: \(l.title)")
+                    }
+                }
+                Divider().frame(height: 20)
+                HStack(spacing: 2) {
+                    ForEach(Fill.allCases, id: \.self) { f in
+                        Button { model.pick(fill: f) } label: {
+                            Image(systemName: f.symbol).frame(width: 26, height: 26)
+                                .background(model.fill == f ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }.help("Shapes: \(f.title)").accessibilityLabel(f.title)
+                    }
+                }
+                if model.clip?.camera != nil {
+                    Divider().frame(height: 20)
+                    HStack(spacing: 2) {
+                        let on = model.cameraMark != nil
+                        Button { model.toggleCamera() } label: {
+                            Image(systemName: on ? "video.fill" : "video.slash").frame(width: 26, height: 26).contentShape(Rectangle())
+                        }.help(on ? "Take the camera picture out of the video" : "Put the camera picture back").accessibilityLabel(on ? "Remove camera" : "Show camera")
+                        ForEach(CameraShape.allCases, id: \.self) { s in
+                            Button { model.pick(camera: s) } label: {
+                                Image(systemName: s.symbol).frame(width: 26, height: 26)
+                                    .background(model.cameraMark?.cameraShape == s ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                    .contentShape(Rectangle())
+                            }.disabled(!on).help("Camera: \(s.title)").accessibilityLabel("Camera: \(s.title)")
+                        }
+                    }
+                }
+                Divider().frame(height: 20)
+                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!model.canUndo).help("Undo (⌘Z)")
+                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!model.canRedo).help("Redo (⇧⌘Z)")
+                Spacer(minLength: 8)
+                Text(model.status == "Copied" ? "" : model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                // A video has its own, bigger Save button by the timeline.
+                Button { model.onSaveProject() } label: { icon("square.and.arrow.down.on.square") }
+                    .help("Save as a project, to keep editing later (⌥⌘S)").accessibilityLabel("Save project")
+                if model.clip != nil, NarrationPrefs.on {
+                    Button { model.onNarrate() } label: { icon("waveform.badge.mic") }.help("Narrate this recording with AI").accessibilityLabel("Narrate")
+                }
+                Button { model.showsLayers.toggle() } label: { icon("square.3.layers.3d", on: model.showsLayers) }
+                    .help(model.showsLayers ? "Hide the layers list" : "Show the layers list: every mark, to reorder, hide or lock").accessibilityLabel("Layers")
+                Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { icon("gearshape") }.help("Settings (⌘,)").accessibilityLabel("Settings")
+                if model.clip == nil {
+                    Button { model.onShare() } label: { icon("square.and.arrow.up") }.help("Share with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
+                    Button { model.onCopy() } label: {
+                        Label(model.status == "Copied" ? "Copied" : "Copy", systemImage: model.status == "Copied" ? "checkmark" : "doc.on.doc").frame(minWidth: 68)
+                    }.buttonStyle(.bordered).help("Copy to the clipboard, with any markup, to paste anywhere (⌘C)")
+                    Button("Save") { model.onSave() }.buttonStyle(.borderedProminent).help("Save with markup (⌘S)")
+                }
+            }.frame(height: 39)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .frame(height: Self.height)
+        .background(.bar)
+    }
+    private var gap: some View { Divider().frame(height: 22).padding(.horizontal, 6) }
+    private func icon(_ name: String, on: Bool = false) -> some View {
+        Image(systemName: name).font(.system(size: 14, weight: .medium)).frame(width: 30, height: 28)
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .background(on ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+    }
+}
+
+final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
+    let model: EditorModel
+    let canvas: CanvasView
+    private let scroll = NSScrollView()
+    var onClose: (EditorWindowController) -> Void = { _ in }
+    /// A narration was made for this recording: the sound file, and how many lines didn't fit.
+    var onNarrated: (EditorWindowController, URL, Int) -> Void = { _, _, _ in }
+    private(set) var narration: NarrationJob?
+    /// Where this screenshot is kept among the recent captures, if it is.
+    var recent: URL?
+    var onAddCapture: (EditorWindowController) -> Void = { _ in }
+
+    let timeline: TimelineView?
+    private var layersWidth: NSLayoutConstraint?, layersWatch: AnyCancellable?
+    private(set) var layers: NSView?
+    private(set) var saving = false
+    private var closeAfterSave = false
+    /// Set once this is saved as a project, or opened from one. Saving the project again goes straight there.
+    var project: URL? { didSet { if let project { window?.title = project.deletingPathExtension().lastPathComponent; window?.representedURL = project } } }
+
+    init(image: CGImage, scale: CGFloat, screen: NSScreen?, clip: Clip? = nil) {
+        model = EditorModel(image: image, scale: scale)
+        model.clip = clip
+        timeline = clip.map { [model] in TimelineView(model: model, clip: $0) }
+        let strip = clip.map(TimelineView.height) ?? 0
+        canvas = CanvasView(model: model)
+        let room = (screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let want = CGSize(width: canvas.frame.width + 48, height: canvas.frame.height + 48 + EditorToolbar.height + strip)
+        let size = CGSize(width: min(max(want.width, 1020), room.width * 0.9), height: min(max(want.height, 320), room.height * 0.88))
+        let w = NSWindow(contentRect: CGRect(x: room.midX - size.width / 2, y: room.midY - size.height / 2, width: size.width, height: size.height),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init(window: w)
+        w.title = clip == nil ? "Screenshot" : "Screen Recording"
+        w.minSize = NSSize(width: 1020, height: 260 + strip)
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.tabbingMode = .disallowed
+
+        let bar = NSHostingView(rootView: EditorToolbar(model: model))
+        let root = NSView()
+        scroll.contentView = CenteringClipView()
+        scroll.documentView = canvas
+        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.allowsMagnification = true; scroll.minMagnification = 0.1; scroll.maxMagnification = 8
+        scroll.backgroundColor = .underPageBackgroundColor
+        let side = NSHostingView(rootView: LayersPanel(model: model))
+        side.clipsToBounds = true
+        layers = side
+        for v in [bar, scroll, side, timeline].compactMap({ $0 }) as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v) }
+        let wide = side.widthAnchor.constraint(equalToConstant: model.showsLayers ? LayersPanel.width : 0)
+        layersWidth = wide; side.isHidden = !model.showsLayers
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: root.topAnchor), bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor), bar.heightAnchor.constraint(equalToConstant: EditorToolbar.height),
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: side.leadingAnchor), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -strip),
+            wide, side.trailingAnchor.constraint(equalTo: root.trailingAnchor), side.topAnchor.constraint(equalTo: bar.bottomAnchor), side.bottomAnchor.constraint(equalTo: scroll.bottomAnchor)])
+        if let timeline {
+            NSLayoutConstraint.activate([timeline.leadingAnchor.constraint(equalTo: root.leadingAnchor), timeline.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                                         timeline.bottomAnchor.constraint(equalTo: root.bottomAnchor), timeline.heightAnchor.constraint(equalToConstant: strip)])
+        }
+        w.contentView = root
+        w.setContentSize(size)
+        root.layoutSubtreeIfNeeded()
+        canvas.onResize = { [weak self] in self?.zoomToFit(nil) }
+        zoomToFit(nil)
+        w.makeFirstResponder(canvas)
+        model.onCopy = { [weak self] in
+            guard let self, copyImage() else { return }
+            // Only a screenshot with nothing left unsaved: a recording stays open (Copy takes one frame of it), and so does a project with unsaved changes.
+            if Prefs.closeAfterCopying, model.clip == nil { DispatchQueue.main.async { [weak self] in if let self, !model.dirty { window?.close() } } }
+        }
+        model.onSave = { [weak self] in self?.saveImage(nil) }
+        model.onSaveProject = { [weak self] in self?.saveProject(nil) }
+        model.onPin = { [weak self] in self?.pin() }
+        model.onShare = { [weak self] in self?.share() }
+        model.onAddCapture = { [weak self] in if let self { canvas.commitText(); onAddCapture(self) } }
+        model.onPasteImage = { [weak self] in self?.canvas.commitText(); self?.canvas.pastePicture() }
+        model.onZoom = { [weak self] z in if let z { self?.scroll.magnification = z } else { self?.zoomToFit(nil) } }
+        if let clip {
+            model.renderer.camera = clip.cameraFrame
+            clip.onFrame = { [weak self] f in
+                guard let self else { return }
+                model.renderer.quick = clip.playing
+                model.renderer.camera = clip.cameraFrame
+                model.renderer.show(f)
+                canvas.needsDisplay = true
+            }
+            clip.onTime = { [weak self] in
+                guard let self else { return }
+                model.timeChanged()
+                canvas.needsDisplay = true
+                timeline?.refresh()
+            }
+            timeline?.beforeMove = { [weak self] in self?.canvas.commitText() }
+            canvas.onPlay = { [weak self] in self?.timeline?.togglePlay() }
+        }
+        layersWatch = model.$showsLayers.removeDuplicates().dropFirst().sink { [weak self] on in
+            guard let self else { return }
+            layers?.isHidden = !on
+            layersWidth?.constant = on ? LayersPanel.width : 0
+            window?.contentView?.layoutSubtreeIfNeeded()
+            zoomToFit(nil)
+        }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        scrolled()
+        model.onReadText = { [weak self] in self?.copyText() }
+        model.onRedact = { [weak self] in self?.redact() }
+        model.onNarrate = { [weak self] in self?.narrate() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func scrolled() { if model.readout.zoom != scroll.magnification { model.readout.zoom = scroll.magnification } }
+    func pin() {
+        canvas.commitText()
+        guard let picture = model.fullPicture else { return }
+        PinPanel(image: picture, scale: model.scale, near: window?.frame ?? .zero).orderFrontRegardless()
+    }
+
+    /// The marked-up picture as a file other apps can take. It's a copy in koolShot's temporary folder, not a save.
+    func shareFile() -> URL? {
+        canvas.commitText()
+        guard model.clip == nil, let data = Prefs.jpeg ? model.picture?.jpeg(scale: model.scale) : model.png else { return nil }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot/share")
+        let url = folder.appendingPathComponent(Self.fileName() + (Prefs.jpeg ? ".jpg" : ".png"))
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); try data.write(to: url) } catch { return nil }
+        return url
+    }
+    func share() {
+        guard let url = shareFile(), let v = window?.contentView else { model.status = "Couldn't share the picture"; return }
+        // The menu opens under the right end of the toolbar, where the button is.
+        NSSharingServicePicker(items: [url]).show(relativeTo: CGRect(x: v.bounds.maxX - 200, y: v.bounds.maxY - EditorToolbar.height, width: 30, height: 30), of: v, preferredEdge: .minY)
+    }
+
+    @objc func zoomToFit(_ sender: Any?) {
+        let room = scroll.frame.size, doc = canvas.frame.size
+        guard doc.width > 0, doc.height > 0 else { return }
+        scroll.magnification = min(1, (room.width - 24) / doc.width, (room.height - 24) / doc.height)
+    }
+    @objc func zoomActual(_ sender: Any?) { scroll.magnification = 1 }
+    @objc func zoomIn(_ sender: Any?) { scroll.magnification *= 1.25 }
+    @objc func zoomOut(_ sender: Any?) { scroll.magnification /= 1.25 }
+
+    @discardableResult func copyImage() -> Bool {
+        canvas.commitText()
+        guard let png = model.png else { model.status = "Couldn't copy the image"; return false }
+        let pb = EditorModel.pasteboard
+        pb.clearContents()
+        guard pb.setData(png, forType: .png) else { model.status = "Couldn't copy the image"; return false }
+        model.rememberMarks()
+        if model.clip == nil { model.exported("Copied") } else { model.status = "This frame copied" }
+        return true
+    }
+
+    func copyText() {
+        canvas.commitText()
+        guard let image = model.renderer.export(model.visibleMarks, crop: model.state.crop) else { return }
+        model.status = "Reading text…"
+        Task { [model] in
+            let text = try? await Task.detached { try recognizeText(in: image) }.value
+            guard let text, !text.isEmpty else { model.status = "No text found"; return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            model.status = "Text copied"
+        }
+    }
+
+    /// Opens the narration sheet, or says what's still needed.
+    func narrate() {
+        guard let clip = model.clip, let window, window.attachedSheet == nil, !saving, NarrationPrefs.on else { return }
+        guard NarrationPrefs.ready else {
+            let a = NSAlert()
+            a.messageText = "AI narration isn't set up yet"
+            a.informativeText = "It needs a key for the script service, a key for ElevenLabs and a voice. Add them in Settings, under AI Narration."
+            a.addButton(withTitle: "Open Settings"); a.addButton(withTitle: "Cancel")
+            a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } }
+            return
+        }
+        clip.pause(); canvas.commitText()
+        let job = NarrationJob(asset: clip.asset, marks: model.state.marks, kept: model.kept, cuts: model.cuts, duration: clip.duration)
+        let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.contentView = NSHostingView(rootView: NarrationView(job: job))
+        job.onClose = { [weak self, weak sheet] in job.stop(); if let sheet { window.endSheet(sheet) }; self?.narration = nil }
+        job.onDone = { [weak self, weak sheet] url, dropped in
+            if let sheet { window.endSheet(sheet) }
+            guard let self else { return }
+            narration = nil
+            model.status = "Adding the narration…"
+            onNarrated(self, url, dropped)
+        }
+        narration = job
+        window.beginSheet(sheet)
+    }
+
+    /// Looks for private text in what's showing and blurs it.
+    func redact(then: @escaping ([Redact.Found]) -> Void = { _ in }) {
+        canvas.commitText()
+        // Read the page as it looks now: text already hidden isn't found again, and pasted pictures are read too.
+        let page = model.renderer.outer(model.state.crop, -1).integral
+        guard let image = model.renderer.export(model.visibleMarks, crop: model.state.crop) else { return }
+        model.status = "Looking for private text…"
+        Task { [model] in
+            let found = (try? await Task.detached { try Redact.find(in: image) }.value) ?? []
+            model.blur(found.map { $0.box.offsetBy(dx: page.minX, dy: page.minY) })
+            model.status = Redact.summary(found)
+            then(found)
+        }
+    }
+
+    @objc func saveImage(_ sender: Any?) {
+        canvas.commitText()
+        if model.clip != nil { askThenSave { [weak self] in self?.saveToFolder($0) } } else { saveToFolder(nil) }
+    }
+    private func saveToFolder(_ plan: VideoPlan?) {
+        let video = model.clip != nil, (folder, missing) = Prefs.folder(video: video)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let ext = video ? "." + (plan?.format ?? .mp4).ext : Prefs.jpeg ? ".jpg" : ".png", base = Self.fileName(video: video)
+            var url = folder.appendingPathComponent(base + ext), n = 2
+            while FileManager.default.fileExists(atPath: url.path) { url = folder.appendingPathComponent("\(base) \(n)\(ext)"); n += 1 }
+            if video { saveVideo(to: url, plan: plan) } else { try write(to: url) }
+            if missing { model.status = "Your folder can't be reached. Saving to Pictures › koolShot." } else if !video { closeIfWanted() }
+        } catch { closeAfterSave = false; NSAlert(error: error).runModal() }
+    }
+
+    @objc func saveImageAs(_ sender: Any?) {
+        canvas.commitText()
+        if model.clip != nil { askThenSave { [weak self] in self?.saveWithPanel($0) } } else { saveWithPanel(nil) }
+    }
+    private func saveWithPanel(_ plan: VideoPlan?) {
+        let panel = NSSavePanel()
+        let video = model.clip != nil
+        panel.allowedContentTypes = video ? [plan?.format == .mov ? .quickTimeMovie : plan?.format == .gif ? .gif : .mpeg4Movie] : Prefs.jpeg ? [.jpeg, .png] : [.png, .jpeg]
+        panel.nameFieldStringValue = Self.fileName(video: video)
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { [weak self] r in
+            guard r == .OK, let url = panel.url else { return }
+            if video { self?.saveVideo(to: url, plan: plan); return }
+            do { try self?.write(to: url); self?.closeIfWanted() } catch { NSAlert(error: error).runModal() }
+        }
+    }
+
+    func plan(_ level: Optimize, _ megabytes: Int, _ format: VideoFormat = .mp4) -> VideoPlan? {
+        guard let clip = model.clip else { return nil }
+        return VideoPlan.make(level, megabytes: megabytes, format: format, page: model.outer.integral.size, chosen: model.state.size,
+                              seconds: model.savedLength, step: clip.step, hasSound: model.hasSound)
+    }
+    /// Asks what the video is for, unless Settings says not to. A default that can't work, such as a limit that's too small, asks anyway.
+    private func askThenSave(_ save: @escaping (VideoPlan?) -> Void) {
+        guard !saving, let window, window.attachedSheet == nil else { NSSound.beep(); return }
+        model.clip?.pause()
+        if !Optimize.asks, let p = plan(Optimize.standard, Optimize.megabytes, VideoFormat.standard) { save(p); return }
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: SaveOptions(plan: { [weak self] in self?.plan($0, $1, $2) }, done: { [weak self, weak window] level, mb, format in
+            guard let self, let window, let sheet = window.attachedSheet else { return }
+            window.endSheet(sheet)
+            if let level, let p = plan(level, mb, format) { save(p) } else { closeAfterSave = false }
+        }, level: Optimize.standard, megabytes: Optimize.megabytes, format: VideoFormat.standard)))
+        sheet.styleMask = [.titled]
+        window.beginSheet(sheet)
+    }
+
+    /// A window on a project, with everything as it was left. Not yet shown.
+    @MainActor static func open(project u: URL) async throws -> EditorWindowController {
+        let p = try Project.read(u), e: EditorWindowController
+        if let recording = p.recording {
+            let (clip, first) = try await Clip.load(recording, owned: false, camera: p.camera)
+            e = EditorWindowController(image: first, scale: p.file.scale, screen: NSScreen.main, clip: clip)
+        } else {
+            guard let picture = p.picture else { throw Project.Problem.damaged("its picture is missing") }
+            e = EditorWindowController(image: picture, scale: p.file.scale, screen: NSScreen.main)
+        }
+        e.model.restore(p.state)
+        e.project = u
+        return e
+    }
+    /// Keeps the untouched picture or recording with the markup, so it can be changed later.
+    @objc func saveProject(_ sender: Any?) {
+        canvas.commitText()
+        guard !saving, let window, window.attachedSheet == nil else { NSSound.beep(); return }
+        model.clip?.pause()
+        if let project { writeProject(to: project, fresh: false); return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [Project.type]
+        panel.nameFieldStringValue = Self.fileName(video: model.clip != nil)
+        panel.message = "A project keeps the original and your markup, so you can change it later."
+        panel.beginSheetModal(for: window) { [weak self] r in
+            guard r == .OK, var url = panel.url else { self?.closeAfterSave = false; return }
+            if url.pathExtension != Project.ext { url.appendPathExtension(Project.ext) }
+            self?.writeProject(to: url, fresh: true)
+        }
+    }
+    /// A new project is put together elsewhere and moved in whole, so a half-made one never turns up.
+    func writeProject(to url: URL, fresh: Bool, then: @escaping (Bool) -> Void = { _ in }) {
+        guard !saving else { return }
+        saving = true
+        let state = model.state, revision = model.revision, scale = model.scale, picture = model.clip == nil ? model.renderer.image : nil, recording = model.clip?.url, camera = model.clip?.camera?.url
+        model.status = "Saving the project…"
+        Task {
+            var ok = false
+            do {
+                if fresh {
+                    let temp = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+                    defer { try? FileManager.default.removeItem(at: temp) }
+                    let part = temp.appendingPathComponent(url.lastPathComponent)
+                    try await Project.write(state, scale: scale, picture: picture, recording: recording, camera: camera, into: part, fresh: true)
+                    if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: part) }
+                    else { try FileManager.default.moveItem(at: part, to: url) }
+                    project = url
+                } else {
+                    try await Project.write(state, scale: scale, picture: nil, recording: recording, into: url, fresh: false)
+                }
+                ok = true
+                if model.revision == revision { model.exported("Saved project \(url.deletingPathExtension().lastPathComponent)") } else { model.status = "Saved, without your latest changes" }
+            } catch {
+                model.status = "Couldn't save the project"
+                NSAlert(error: error).runModal()
+            }
+            saving = false
+            let close = closeAfterSave
+            closeAfterSave = false
+            then(ok)
+            if close, ok, !model.dirty { window?.close() }
+        }
+    }
+
+    private func closeIfWanted() {
+        // Not in the middle of the click that asked for it.
+        if Prefs.closeAfterSaving { DispatchQueue.main.async { [weak self] in if let self, !model.dirty { window?.close() } } }
+    }
+
+    private func write(to url: URL) throws {
+        let jpeg = ["jpg", "jpeg"].contains(url.pathExtension.lowercased())
+        guard let data = jpeg ? model.picture?.jpeg(scale: model.scale) : model.png else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: url)
+        model.exported("Saved \(url.lastPathComponent)")
+    }
+
+    /// Draws the marks into the video. It's written elsewhere first, so a half-finished file never turns up in the folder.
+    func saveVideo(to url: URL, plan: VideoPlan? = nil, then: @escaping (Bool) -> Void = { _ in }) {
+        guard let clip = model.clip, !saving else { return }
+        clip.pause()
+        saving = true
+        let state = model.state, revision = model.revision, scale = model.scale, camera = clip.camera?.url
+        timeline?.progress = 0
+        Task {
+            var ok = false
+            do {
+                let temp = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+                defer { try? FileManager.default.removeItem(at: temp) }
+                let part = temp.appendingPathComponent("video.mp4")
+                try await VideoExport.run(clip.asset, state: state, scale: scale, step: clip.step, plan: plan, camera: camera, to: part) { p in
+                    if self.saving { self.timeline?.progress = p }
+                }
+                if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: part) }
+                else { try FileManager.default.moveItem(at: part, to: url) }
+                ok = true
+                // Anything changed since Save was clicked isn't in the file.
+                timeline?.progress = nil
+                if model.revision == revision { model.exported(""); timeline?.didSave(url) } else { model.status = "Saved, without your latest changes" }
+            } catch {
+                timeline?.progress = nil
+                model.status = "Couldn't save"
+                NSAlert(error: error).runModal()
+            }
+            saving = false
+            let close = closeAfterSave || Prefs.closeAfterSaving
+            closeAfterSave = false
+            then(ok)
+            if close, ok, !model.dirty { window?.close() }
+        }
+    }
+
+    static func fileName(video: Bool = false) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        return (video ? "Recording " : "Screenshot ") + f.string(from: Date())
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { true }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        canvas.commitText()
+        guard !saving else { NSSound.beep(); model.status = "Still saving. Close it when that's done."; return false }
+        guard model.dirty else { return true }
+        let video = model.clip != nil
+        let a = NSAlert()
+        let inProject = project != nil
+        a.messageText = "Close without saving this \(inProject ? "project" : video ? "recording" : "screenshot")?"
+        a.informativeText = inProject || video ? "It hasn't been saved since your last change." : "It hasn't been saved or copied since your last change."
+        a.addButton(withTitle: "Save and Close")
+        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: "Discard").hasDestructiveAction = true
+        a.beginSheetModal(for: sender) { [weak self] r in
+            if r == .alertFirstButtonReturn, inProject {
+                self?.closeAfterSave = true
+                DispatchQueue.main.async { self?.saveProject(nil) }
+                return
+            }
+            if r == .alertFirstButtonReturn, video {
+                self?.closeAfterSave = true
+                sender.attachedSheet.map(sender.endSheet) // the alert, so the next question can take its place
+                DispatchQueue.main.async { self?.saveImage(nil) }
+                return
+            }
+            if r == .alertFirstButtonReturn { self?.saveImage(nil); if self?.model.dirty != false { return } }
+            if r != .alertSecondButtonReturn { sender.close() }
+        }
+        return false
+    }
+    func windowWillClose(_ notification: Notification) { model.clip?.close(); onClose(self) }
+}
