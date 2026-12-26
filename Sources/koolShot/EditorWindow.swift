@@ -220,8 +220,9 @@ struct EditorToolbar: View {
                 Button { model.showsLayers.toggle() } label: { icon("square.3.layers.3d", on: model.showsLayers) }
                     .help(model.showsLayers ? "Hide the layers list" : "Show the layers list: every mark, to reorder, hide or lock").accessibilityLabel("Layers")
                 Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { icon("gearshape") }.help("Settings (⌘,)").accessibilityLabel("Settings")
+                Button { model.onShare() } label: { icon("square.and.arrow.up") }
+                    .help(model.clip == nil ? "Share with Messages, Mail, AirDrop and more" : "Save this video and share it with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
                 if model.clip == nil {
-                    Button { model.onShare() } label: { icon("square.and.arrow.up") }.help("Share with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
                     Button { model.onCopy() } label: {
                         Label(model.status == "Copied" ? "Copied" : "Copy", systemImage: model.status == "Copied" ? "checkmark" : "doc.on.doc").frame(minWidth: 68)
                     }.buttonStyle(.bordered).help("Copy to the clipboard, with any markup, to paste anywhere (⌘C)")
@@ -347,6 +348,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         model.onSaveProject = { [weak self] in self?.saveProject(nil) }
         model.onPin = { [weak self] in self?.pin() }
         model.onShare = { [weak self] in self?.share() }
+        timeline?.onShare = { [weak self] in self?.shareVideo(from: self?.timeline?.share) }
         model.onAddCapture = { [weak self] in if let self { canvas.commitText(); onAddCapture(self) } }
         model.onPasteImage = { [weak self] in self?.canvas.commitText(); self?.canvas.pastePicture() }
         model.onZoom = { [weak self] z in if let z { self?.scroll.magnification = z } else { self?.zoomToFit(nil) } }
@@ -401,9 +403,32 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         return url
     }
     func share() {
+        if model.clip != nil { shareVideo(from: nil); return }
         guard let url = shareFile(), let v = window?.contentView else { model.status = "Couldn't share the picture"; return }
         // The menu opens under the right end of the toolbar, where the button is.
         NSSharingServicePicker(items: [url]).show(relativeTo: CGRect(x: v.bounds.maxX - 200, y: v.bounds.maxY - EditorToolbar.height, width: 30, height: 30), of: v, preferredEdge: .minY)
+    }
+    /// Opens the Mac's share menu for a saved video. Tests put their own here.
+    var showShareMenu: (URL, NSView, CGRect) -> Void = { url, view, box in
+        NSSharingServicePicker(items: [url]).show(relativeTo: box, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
+    }
+    /// One click: saves the video if it isn't saved as it is now, then opens the share menu.
+    /// It asks nothing on the way: without a default of the person's own, it's made for sharing online.
+    func shareVideo(from button: NSView?) {
+        canvas.commitText()
+        guard !saving, let window, window.attachedSheet == nil else { NSSound.beep(); return }
+        let show = { [weak self] (url: URL) in
+            guard let self, let v = window.contentView else { return }
+            // Under the button that was clicked: the timeline's, or the last one in the toolbar.
+            if let button { showShareMenu(url, button, button.bounds) }
+            else { showShareMenu(url, v, CGRect(x: v.bounds.maxX - 42, y: v.bounds.maxY - EditorToolbar.height, width: 30, height: 30)) }
+        }
+        if let url = timeline?.savedNow { show(url); return }
+        let own = Optimize.asks ? nil : plan(Optimize.standard, Optimize.megabytes, VideoFormat.standard)
+        saveToFolder(own ?? plan(.online, Optimize.megabytes), sharing: true) { [weak self] ok in
+            guard let self, ok else { return }
+            if let url = timeline?.savedNow { show(url) } else { model.status = "The video changed while it was saving. Click Share again." }
+        }
     }
 
     @objc func zoomToFit(_ sender: Any?) {
@@ -485,14 +510,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         canvas.commitText()
         if model.clip != nil { askThenSave { [weak self] in self?.saveToFolder($0) } } else { saveToFolder(nil) }
     }
-    private func saveToFolder(_ plan: VideoPlan?) {
+    private func saveToFolder(_ plan: VideoPlan?, sharing: Bool = false, then: @escaping (Bool) -> Void = { _ in }) {
         let video = model.clip != nil, (folder, missing) = Prefs.folder(video: video)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let ext = video ? "." + (plan?.format ?? .mp4).ext : Prefs.jpeg ? ".jpg" : ".png", base = Self.fileName(video: video)
             var url = folder.appendingPathComponent(base + ext), n = 2
             while FileManager.default.fileExists(atPath: url.path) { url = folder.appendingPathComponent("\(base) \(n)\(ext)"); n += 1 }
-            if video { saveVideo(to: url, plan: plan) } else { try write(to: url) }
+            if video { saveVideo(to: url, plan: plan, sharing: sharing, then: then) } else { try write(to: url) }
             if missing { model.status = "Your folder can't be reached. Saving to Pictures › koolShot." } else if !video { closeIfWanted() }
         } catch { closeAfterSave = false; NSAlert(error: error).runModal() }
     }
@@ -610,7 +635,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     /// Draws the marks into the video. It's written elsewhere first, so a half-finished file never turns up in the folder.
-    func saveVideo(to url: URL, plan: VideoPlan? = nil, then: @escaping (Bool) -> Void = { _ in }) {
+    func saveVideo(to url: URL, plan: VideoPlan? = nil, sharing: Bool = false, then: @escaping (Bool) -> Void = { _ in }) {
         guard let clip = model.clip, !saving else { return }
         clip.pause()
         saving = true
@@ -637,7 +662,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                 NSAlert(error: error).runModal()
             }
             saving = false
-            let close = closeAfterSave || Prefs.closeAfterSaving
+            // The share menu needs its window, so sharing never closes it.
+            let close = !sharing && (closeAfterSave || Prefs.closeAfterSaving)
             closeAfterSave = false
             then(ok)
             if close, ok, !model.dirty { window?.close() }

@@ -68,7 +68,7 @@ enum Help {
             HelpTopic(id: "sound", group: "Recording", symbol: "speaker.wave.2", title: "Change the sound",
                       steps: ["Your voice and the computer's sound sit on separate rows under the video.", "Mute a row, change its volume, or fade it in and out.", "Trim a row on its own by dragging its ends."]),
             HelpTopic(id: "video-save", group: "Recording", symbol: "film", title: "Save a recording as MP4, MOV or GIF",
-                      steps: ["Click Save Video.", "Choose what it's for: best quality, sharing online, a small file, or under a size limit. Then choose MP4, MOV or GIF.", "Save Project instead keeps everything editable, to open again later."],
+                      steps: ["Click Save Video. To send it to someone, click Share: it saves the video, then opens the share menu.", "Choose what it's for: best quality, sharing online, a small file, or under a size limit. Then choose MP4, MOV or GIF.", "Save Project instead keeps everything editable, to open again later."],
                       tip: "A GIF drops straight into a README or a chat, and plays by itself."),
             HelpTopic(id: "narrate", group: "AI", symbol: "waveform", title: "Have AI narrate a recording",
                       steps: ["In Settings under AI Narration, agree to the terms, turn it on, and add your own keys: one for the script, and one from ElevenLabs for the voice.", "Open a recording and click Narrate. Type what the video is for, or click the microphone and say it.", "Read the script, change any line, pick a voice and listen. Try another voice until you like it, then use it."],

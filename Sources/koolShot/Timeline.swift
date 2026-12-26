@@ -26,6 +26,7 @@ final class TimelineView: NSView {
     private var watch: AnyCancellable?
     /// Finishes any typing before the picture moves on.
     var beforeMove: () -> Void = {}
+    var onShare: () -> Void = {}
 
     init(model: EditorModel, clip: Clip) {
         self.model = model; self.clip = clip
@@ -39,8 +40,8 @@ final class TimelineView: NSView {
         label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium); label.textColor = .secondaryLabelColor
         info.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         info.lineBreakMode = .byTruncatingMiddle
-        for (b, a) in [(full, #selector(showFull)), (reveal, #selector(showFile)), (share, #selector(shareFile)), (copyFile, #selector(copySaved))] { b.bezelStyle = .rounded; b.target = self; b.action = a }
-        share.toolTip = "Send the saved video with Messages, Mail, AirDrop and more"
+        for (b, a) in [(full, #selector(showFull)), (reveal, #selector(showFile)), (share, #selector(shareVideo)), (copyFile, #selector(copySaved))] { b.bezelStyle = .rounded; b.target = self; b.action = a }
+        share.toolTip = "Save this video and share it with Messages, Mail, AirDrop and more"
         copyFile.toolTip = "Copy the saved video, to paste into Slack, Teams, a chat or a folder"
         dragFile.toolTip = "Drag this to drop the saved video into another app"
         [share, copyFile, dragFile].forEach(addSubview)
@@ -96,7 +97,7 @@ final class TimelineView: NSView {
     @objc private func showFull() { shown = 0...clip.duration; refresh() }
     /// The saved file, while it still matches what's in the editor.
     var savedNow: URL? { savedFile.flatMap { savedRevision == model.revision && FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } }
-    @objc private func shareFile() { if let u = savedNow { NSSharingServicePicker(items: [u]).show(relativeTo: share.bounds, of: share, preferredEdge: .maxY) } }
+    @objc private func shareVideo() { onShare() }
     @objc func copySaved() {
         guard let u = savedNow else { return }
         let pb = EditorModel.pasteboard
@@ -125,7 +126,8 @@ final class TimelineView: NSView {
         if model.kept.lowerBound < shown.lowerBound - 0.001 || model.kept.upperBound > shown.upperBound + 0.001 { shown = 0...clip.duration }
         let saved = savedFile != nil && savedRevision == model.revision && progress == nil
         full.isHidden = !isCollapsed; reveal.isHidden = !saved
-        for v in [share, copyFile, dragFile] as [NSView] { v.isHidden = !saved }
+        share.isEnabled = progress == nil
+        for v in [copyFile, dragFile] as [NSView] { v.isHidden = !saved }
         dragFile.file = saved ? savedFile : nil
         needsLayout = true
         info.stringValue = message

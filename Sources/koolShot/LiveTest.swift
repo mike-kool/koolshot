@@ -100,7 +100,9 @@ extension SelfTest {
         EditorModel.pasteboard = board
         defer { board.releaseGlobally(); EditorModel.pasteboard = was }
         if let t = e.timeline {
-            check(t.share.isHidden && t.copyFile.isHidden && t.dragFile.isHidden, "nothing offers to share a video that isn't saved")
+            check(!t.share.isHidden && t.share.isEnabled && t.copyFile.isHidden && t.dragFile.isHidden, "Share is there before a video is saved; Copy Video and dragging wait for the file")
+            t.layoutSubtreeIfNeeded(); snapshot(t, output.appendingPathComponent("share-unsaved.png"))
+            if let v = e.window?.contentView { v.layoutSubtreeIfNeeded(); snapshot(v, output.appendingPathComponent("share-window.png")) }
             // A file koolShot made itself, as a saved video is.
             let made = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot-share-check.mp4")
             try? FileManager.default.removeItem(at: made); try? FileManager.default.copyItem(at: movie, to: made)
@@ -116,7 +118,29 @@ extension SelfTest {
             check(got?.first?.resolvingSymlinksInPath().path == movie.resolvingSymlinksInPath().path, "Copy Video puts the saved file on the clipboard")
             t.layoutSubtreeIfNeeded(); snapshot(t, output.appendingPathComponent("share-video.png"))
             em.setHidden(rect, true); t.refresh()
-            check(t.share.isHidden && t.savedNow == nil, "after a change, the old file is no longer offered")
+            check(t.copyFile.isHidden && t.savedNow == nil, "after a change, the old file is no longer offered")
+            // Share on its own: it saves first, asks nothing, and opens the menu with the new file. The window stays, even when Settings closes it after saving.
+            let prefs = Prefs.defaults, suite = "koolShot.sharetest", folder = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot-share-folder")
+            Prefs.defaults = UserDefaults(suiteName: suite)!
+            defer { Prefs.defaults.removePersistentDomain(forName: suite); Prefs.defaults = prefs; try? FileManager.default.removeItem(at: folder) }
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if (try? Prefs.screenshots.choose(folder)) != nil, Prefs.folder(video: true).url.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path {
+                Prefs.defaults.set(true, forKey: "closeAfterSaving")
+                var sent: [URL] = [], closed = false
+                let wasClose = e.onClose
+                e.onClose = { _ in closed = true }
+                e.showShareMenu = { u, _, _ in sent.append(u) }
+                func wait(_ n: Int) { let end = Date().addingTimeInterval(120); while (sent.count < n || e.saving), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } }
+                t.share.performClick(nil)
+                check(e.saving && !t.share.isEnabled && e.window?.attachedSheet == nil, "Share starts saving at once, without a question")
+                wait(1)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+                check(sent.count == 1 && sent.first == t.savedNow && files.count == 1 && sent.first?.pathExtension == "mp4" && !closed, "then opens the share menu with the saved video, and keeps the window open")
+                em.onShare(); wait(2)
+                check(sent.count == 2 && sent[1] == sent[0] && ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).count == 1, "sharing again from the toolbar uses the same file")
+                e.onClose = wasClose
+            } else { print("skip  sharing a video: this build can't choose a test folder") }
         }
         e.close()
         let shot = EditorWindowController(image: frame, scale: 2, screen: nil)
