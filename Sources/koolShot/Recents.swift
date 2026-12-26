@@ -46,7 +46,7 @@ enum Recents {
             write(thumb: image, to: url)
         } catch { try? FileManager.default.removeItem(at: url); return nil }
         trim()
-        return url
+        return plain(url) // now that it exists: macOS spells an address under /private/tmp differently once there's a file there
     }
     /// Records the markup as it was when the editor closed, and how it looked.
     static func update(_ url: URL, state: EditorModel.State, scale: CGFloat, look: CGImage?) async {

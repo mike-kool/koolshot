@@ -14,4 +14,4 @@ KOOLSHOT_TEST=text ${=B} --selftest .build/t > .build/text.txt 2>&1
 wait
 tail -qn1 .build/main.txt .build/video.txt .build/text.txt
 grep -h FAIL .build/main.txt .build/video.txt .build/text.txt .build/sandbox.txt
-echo "sandbox: $(grep -c ok .build/sandbox.txt) ok"
+if grep -q ^skipped .build/sandbox.txt; then echo "sandbox: $(cat .build/sandbox.txt)"; else echo "sandbox: $(grep -c ok .build/sandbox.txt) ok"; fi

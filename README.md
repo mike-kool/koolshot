@@ -8,6 +8,8 @@ Take a screenshot or record your screen on a Mac, mark it up right away, and sav
 - **Nothing goes into your save folder until you click Save.**
 - **Record the screen, then draw on the video.** Each mark shows only when you want it to.
 
+**[Download it free at koolshot.app](https://koolshot.app)**, or [build it yourself](#building-it). Want to fix or add something? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ![Marking up a screenshot](docs/screenshot-editor.png)
 
 ## Hotkeys
@@ -126,32 +128,29 @@ Off until you agree to its terms and turn it on in Settings, under AI Narration,
 
 ## Privacy
 
-koolShot has no account and no analytics. It goes online only to check koolshot.app for a newer version, and for AI narration if you turn that on with your own keys. Reading text from a picture happens on your Mac.
+koolShot has no account and no analytics. It goes online only to check koolshot.app for a newer version, for AI narration if you turn that on with your own keys, and to send a crash report if you read it and click Send. Reading text from a picture happens on your Mac.
 It keeps a small log of capture timings and app names, never what's on your screen, in `~/Library/Logs/koolShot.log`. The sandboxed app, which is what `build.sh` makes, only does this after `defaults write com.mikekool.koolshot log -bool true`, and keeps it in its own container.
 
 ## Requirements
 
-macOS 15 or later, on a Mac with Apple silicon. The first time, macOS asks you to allow Screen Recording; then quit koolShot and open it again.
+macOS 15 or later, on a Mac with Apple silicon or Intel. The first time, macOS asks you to allow Screen Recording; then quit koolShot and open it again.
 
 ## Building it
 
 You need Xcode with Swift 5.9 or later.
 
 ```bash
+git clone https://github.com/mike-kool/koolshot.git
+cd koolshot
 ./build.sh        # makes dist/koolShot.app
-./build.sh test   # also runs the editor checks
-```
-
-Two more sets of checks run on their own, and neither needs screen permission:
-
-```bash
-KOOLSHOT_TEST=video .build/release/koolShot --selftest .build/st-video
-KOOLSHOT_TEST=text .build/release/koolShot --selftest .build/st-text
-KOOLSHOT_TEST=speed .build/release/koolShot --selftest .build/st-speed   # timings
-scripts/sandboxtest.sh   # what the App Store sandbox allows
+scripts/test.sh   # runs the checks; none of them needs screen permission
 ```
 
 Without an Apple Development certificate the app is signed for your Mac only, and macOS asks for Screen Recording again after each build.
+
+## Contributing
+
+Pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) has the steps. Report bugs and suggest features in [Issues](https://github.com/mike-kool/koolshot/issues).
 
 ## License
 
