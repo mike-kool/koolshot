@@ -37,6 +37,20 @@ struct ToolbarTheme: Identifiable, Equatable {
                      on: [.accentColor, .accentColor], onInk: .white, accent: .accentColor, radius: 6, glow: false, dark: nil, canvas: nil),
     ]
     static let standard = all[0]
+
+    /// The same look for the pointer that chooses an area: a dark edge, a light body and a bright accent, so it shows on any screen.
+    /// `line` is the box around the area: the color of the chosen tool's button, or the nearest that shows on any screen.
+    struct Pointer: Equatable { let edge: NSColor, body: NSColor, accent: NSColor, line: NSColor }
+    var pointer: Pointer {
+        switch id {
+        case "neon": Pointer(edge: Self.n(0x14062B), body: Self.n(0x7DE9FF), accent: Self.n(0xFF2BD6), line: Self.n(0xFF2BD6))
+        case "sunset": Pointer(edge: Self.n(0x2B1055), body: Self.n(0xFFE9DD), accent: Self.n(0xFF6A3D), line: Self.n(0xFF8A4C))
+        case "aurora": Pointer(edge: Self.n(0x062B33), body: Self.n(0xDDFBF1), accent: Self.n(0x1FB5C9), line: Self.n(0x4FD1C5))
+        case "paper": Pointer(edge: Self.n(0x2B2B33), body: Self.n(0xFBF8F1), accent: Self.n(0x2F5BEA), line: Self.n(0x4C78FF))
+        case "classic": Pointer(edge: .black, body: .white, accent: NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue, line: .white)
+        default: Pointer(edge: Self.n(0x0D2930), body: .white, accent: Self.n(0xFF593D), line: Self.n(0xFFD60A))
+        }
+    }
 }
 
 /// Which toolbar someone chose: its look, its size, and which tools show, in what order.
@@ -158,7 +172,7 @@ struct ToolbarSettings: View {
                     ForEach(0..<3, id: \.self) { Text(ToolbarPrefs.sizes[$0]).tag($0) }
                 }.pickerStyle(.segmented)
             } header: { Text("Look") } footer: {
-                Text(prefs.theme.about + ". The whole editor follows it. It changes right away in any open editor.").multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                Text(prefs.theme.about + ". The whole editor follows it, and so do the colors of the pointer for choosing an area. It changes right away in any open editor.").multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 Picker("Start from", selection: Binding(get: { prefs.preset ?? -1 }, set: { if $0 >= 0 { prefs.use($0) } })) {

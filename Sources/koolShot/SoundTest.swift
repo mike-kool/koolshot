@@ -85,6 +85,10 @@ extension SelfTest {
         let rec = Recorder(), k = screen.backingScaleFactor
         rec.prepare(CGRect(x: 200, y: 150, width: 400, height: 300), on: screen, to: output)
         check(rec.area == CGRect(x: 200, y: 150, width: 400, height: 300) && rec.border?.ignoresMouseEvents == false, "the area to record waits with handles")
+        do {
+            let up = Recorder.onScreen(rec.area ?? .zero, screen), here = rec.dims.first { $0.frame == screen.frame }
+            check(rec.dims.count == NSScreen.screens.count && here?.isVisible == true && here?.ignoresMouseEvents == true && here?.hole == up.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY), "everything around the area to record is dimmed, the area isn't, and clicks go through")
+        }
         if let v = rec.border?.contentView { v.display(); snapshot(v, output.appendingPathComponent("record-area.png")) }
         let bar = rec.pill?.frame ?? .zero
         rec.reshape(to: CGRect(x: 260, y: 190, width: 301.5, height: 260))

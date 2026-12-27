@@ -114,7 +114,7 @@ final class CaptureController {
         overlays.forEach { $0.orderFrontRegardless() }
         let mouse = NSEvent.mouseLocation
         (overlays.first { NSMouseInRect(mouse, $0.frame, false) } ?? overlays.first)?.makeKey()
-        KCursor.shared.set()
+        AreaPointer.now().set()
         Trace.log("selection screen shown")
         followMouse()
         // A permission pop-up from macOS would be underneath: get out of its way until it's answered.
@@ -130,7 +130,7 @@ final class CaptureController {
                 self.overlays.forEach { $0.orderFrontRegardless() }
                 let at = NSEvent.mouseLocation
                 (self.overlays.first { NSMouseInRect(at, $0.frame, false) } ?? self.overlays.first)?.makeKey()
-                KCursor.shared.set()
+                AreaPointer.now().set()
             }
         }
         if recording { return } // the live screen stays in view
@@ -343,6 +343,7 @@ final class OverlayPanel: NSPanel {
 final class OverlayView: NSView {
     /// Everything here is a plain layer that the graphics chip puts together. Painting a whole big screen for each
     /// step of a drag took longer than one frame.
+    private let outline = AreaOutline()
     private let picture = Pane(), clear = Pane(), edge = Pane(), shades = (0..<4).map { _ in Pane() }
     private let hint = Chip(size: 15, pad: CGSize(width: 16, height: 9), corner: 9), measure = Chip(size: 12, pad: CGSize(width: 6, height: 3), corner: 4)
     /// False until the screen has been photographed; the live screen shows through until then.
@@ -358,7 +359,14 @@ final class OverlayView: NSView {
     var adjusts = Prefs.adjustArea
     private var held: (grip: Grip, from: CGPoint, was: CGRect)?
     private var lastTap = Date.distantPast, redo = false
-    private(set) var area: CGRect?
+    private(set) var area: CGRect? { didSet {
+        // The other screens darken too, once an area is being chosen on this one.
+        guard (area == nil) != (oldValue == nil) else { return }
+        for w in NSApp.windows { if let o = (w as? OverlayPanel)?.overlay, o !== self { o.elsewhere = area != nil } }
+    } }
+    private var elsewhere = false { didSet { refresh() } }
+    /// How dark everything outside the area is now.
+    var dimming: CGFloat { area != nil || elsewhere ? Dim.chosen : Dim.waiting }
     var isPressed: Bool { start != nil || held != nil }
     /// Chooses the same area as last time. Nil when there isn't one.
     var onLast: (() -> Void)? { didSet { refresh() } }
@@ -381,7 +389,7 @@ final class OverlayView: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         wantsLayer = true
         picture.frame = bounds
-        shades.forEach { $0.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor }
+        shades.forEach { $0.layer?.backgroundColor = NSColor.black.withAlphaComponent(Dim.waiting).cgColor }
         clear.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.01).cgColor // so clicks stay here
         for h in handles {
             h.layer?.backgroundColor = NSColor.white.cgColor
@@ -389,7 +397,7 @@ final class OverlayView: NSView {
         }
         go.fill = .controlAccentColor
         go.text = "Capture  ⏎"
-        ([picture, clear] + shades + [edge] + handles + [hint, measure, go]).forEach(addSubview)
+        ([picture, clear] + shades + [edge, outline] + handles + [hint, measure, go]).forEach(addSubview)
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -403,18 +411,20 @@ final class OverlayView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     /// While an area is being adjusted the pointer changes with what's under it, which is set as it moves.
-    override func resetCursorRects() { if !adjusting { addCursorRect(bounds, cursor: KCursor.shared) } }
+    override func resetCursorRects() { if !adjusting { addCursorRect(bounds, cursor: AreaPointer.now()) } }
     private func cursor(at p: CGPoint) -> NSCursor {
         if let held { return held.grip == .body ? .closedHand : held.grip.cursor }
-        guard let r = area else { return KCursor.shared }
+        guard let r = area else { return AreaPointer.now() }
         if go.frame.contains(p) { return .pointingHand }
-        return AreaEdit.grip(at: p, on: r, shaped: shape != nil)?.cursor ?? KCursor.shared
+        return AreaEdit.grip(at: p, on: r, shaped: shape != nil)?.cursor ?? AreaPointer.now()
     }
 
     /// Moves the pieces to match what's selected.
     func refresh() {
         let bright = area ?? (shape == nil ? hover?.frame.intersection(bounds) : placed)
         let b = bright ?? .zero, full = bounds
+        let dark = NSColor.black.withAlphaComponent(dimming).cgColor
+        if shades[0].layer?.backgroundColor != dark { shades.forEach { $0.layer?.backgroundColor = dark } }
         // Above, below, left and right of the bright part.
         shades[0].frame = bright == nil ? full : CGRect(x: 0, y: 0, width: full.width, height: b.minY)
         shades[1].frame = bright == nil ? .zero : CGRect(x: 0, y: b.maxY, width: full.width, height: max(0, full.height - b.maxY))
@@ -441,23 +451,23 @@ final class OverlayView: NSView {
             hint.text = "\(how)     Size: \(SavedSizes.shared.current.title)   ← → to change\(onLast == nil ? "" : "     R: same area again")"
             hint.setFrameOrigin(CGPoint(x: (full.midX - hint.frame.width / 2).rounded(), y: 60))
         }
-        edge.isHidden = bright == nil
+        edge.isHidden = bright == nil; outline.isHidden = bright == nil
         measure.isHidden = bright == nil || (area == nil && shape == nil)
         guard bright != nil else { return }
-        let window = area == nil && shape == nil, line: CGFloat = window ? 3 : 1
-        edge.frame = b.insetBy(dx: -line / 2, dy: -line / 2)
-        edge.layer?.borderWidth = line
-        edge.layer?.borderColor = (window ? NSColor.controlAccentColor : .white).cgColor
+        let window = area == nil && shape == nil
+        // A window under the pointer gets a plain line; a chosen area gets the moving dashes.
+        outline.isHidden = window; edge.isHidden = !window
+        if window { edge.frame = b.insetBy(dx: -3, dy: -3); edge.layer?.borderWidth = 3; edge.layer?.borderColor = NSColor.controlAccentColor.cgColor } else { outline.show(AreaOutline.box(around: b, in: full)) }
         guard !measure.isHidden else { return }
         let px = CGSize(width: b.width * scale, height: b.height * scale), out = SavedSizes.shared.current.pixels(for: px)
         measure.text = "\(Int(out.width)) × \(Int(out.height))\(out.width > px.width + 4 ? "  enlarged, may look soft" : "")"
         let size = measure.frame.size
-        measure.setFrameOrigin(CGPoint(x: max(b.maxX - size.width, 4), y: b.maxY + 6 + size.height > full.maxY ? b.maxY - size.height - 6 : b.maxY + 6))
+        measure.setFrameOrigin(CGPoint(x: max(b.maxX - size.width, 4), y: b.maxY + 10 + size.height > full.maxY ? b.maxY - size.height - 6 : b.maxY + 10))
         guard adjusting else { return }
-        let button = go.frame.size, under = b.maxY + 6 + button.height <= full.maxY
+        let button = go.frame.size, under = b.maxY + 10 + button.height <= full.maxY
         // Beside the size, on whichever side has room.
         let x = b.width >= size.width + button.width + 10 ? b.minX + (under ? 0 : 6) : measure.frame.minX - button.width - 8 >= 4 ? measure.frame.minX - button.width - 8 : measure.frame.maxX + 8
-        go.setFrameOrigin(CGPoint(x: x, y: under ? b.maxY + 6 : b.maxY - button.height - 6))
+        go.setFrameOrigin(CGPoint(x: x, y: under ? b.maxY + 10 : b.maxY - button.height - 6))
     }
 
     private func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
@@ -475,7 +485,7 @@ final class OverlayView: NSView {
     }
     override func mouseDown(with event: NSEvent) { if !isPressed { Trace.log("mouse down"); press(point(event)) } }
     override func mouseDragged(with event: NSEvent) { drag(to: point(event)) }
-    override func mouseUp(with event: NSEvent) { if isPressed { Trace.log("mouse up"); release() } }
+    override func mouseUp(with event: NSEvent) { if isPressed { Trace.log("mouse up"); drag(to: point(event)); release() } } // the area ends exactly where the button was let go
 
     /// Follows the button itself. macOS sometimes gives a press to the app underneath, and the drag was then lost.
     /// Called many times a second with the button's real state and the pointer in this view's coordinates.
@@ -495,6 +505,9 @@ final class OverlayView: NSView {
         }
     }
 
+    /// The pointer stops just short of the screen's right and bottom edges. There it means the edge itself, so the last pixels can be chosen.
+    private func toEdge(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x >= bounds.maxX - 1 ? bounds.maxX : p.x, y: p.y >= bounds.maxY - 1 ? bounds.maxY : p.y) }
+
     func press(_ p: CGPoint) {
         if adjusting, let r = area {
             if go.frame.contains(p) { confirm(); return }
@@ -507,9 +520,9 @@ final class OverlayView: NSView {
             // A press anywhere else starts over.
             adjusting = false; area = nil; redo = true
             window?.invalidateCursorRects(for: self)
-            KCursor.shared.set()
+            AreaPointer.now().set()
         }
-        start = p
+        start = toEdge(p)
         pointer = p
         hover = windows.first { $0.frame.contains(p) }
         refresh()
@@ -521,12 +534,19 @@ final class OverlayView: NSView {
             return
         }
         guard let start else { return }
+        let p = toEdge(p)
         let r = shape.map { rectBetween(start, p, shape: $0, in: bounds) } ?? rectBetween(start, p).intersection(bounds)
         guard area != nil || hypot(p.x - start.x, p.y - start.y) > 4, r != area else { return }
         if area == nil { Trace.log("drag began") }
         area = r
+        // Which corner of the area the pointer is on now.
+        let left = p.x < start.x, top = p.y < start.y
+        corner = left ? (top ? .topLeft : .bottomLeft) : (top ? .topRight : .bottomRight)
+        AreaPointer.now(at: corner).set()
         refresh()
     }
+    /// The corner of the area being dragged.
+    private(set) var corner = Grip.topLeft
     private func release() {
         if let h = held {
             held = nil

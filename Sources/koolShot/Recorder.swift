@@ -42,6 +42,8 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private var scale: CGFloat = 2
     private var began: Date?
     private(set) var border: AreaFrame?
+    /// Darkens everything around the area until recording starts.
+    private(set) var dims: [DimPanel] = []
     /// The part of the outline being dragged, before recording starts.
     private var held: (grip: Grip, from: CGPoint, was: CGRect)?
     /// What will be recorded, in points from the top left of its screen.
@@ -81,6 +83,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         chosen = (px, r, screen, folder)
         let up = Self.onScreen(r, screen), was = Self.onScreen(old, screen)
         border?.show(up, on: screen.frame, grips: AreaEdit.grips(shaped: SavedSizes.shared.current.shape != nil))
+        dims.forEach { $0.show(around: up) }
         if let pill { place(pill, under: up, on: screen) }
         if let bubble {
             // Carried along when the area moves, and kept inside it when it shrinks.
@@ -119,7 +122,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         let aside = phase == .ready && (asking || popUp)
         guard aside != steppedAside else { return }
         steppedAside = aside
-        let mine: [NSWindow?] = [border, pill, bubble]
+        let mine: [NSWindow?] = dims + [border, pill, bubble]
         if aside { mine.forEach { $0?.orderOut(nil) } } else if phase == .ready {
             mine.forEach { $0?.orderFrontRegardless() }
             pill?.makeKey()
@@ -174,6 +177,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private func begin() {
         guard let (px, r, screen, folder) = chosen else { return }
         held = nil
+        clearDims() // the rest of the screen is needed again, and is never recorded dark
         // Locked in from here: the handles go, and "same area again" means this one.
         if r.width >= screen.frame.width, r.height >= screen.frame.height { border?.orderOut(nil); border = nil }
         else { border?.show(Self.onScreen(r, screen), on: screen.frame, grips: nil) }
@@ -312,6 +316,8 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
 
     private func showControls(_ r: CGRect, _ screen: NSScreen) {
         let f = screen.frame, up = Self.onScreen(r, screen)
+        dims = NSScreen.screens.map { DimPanel(screen: $0) }
+        dims.forEach { $0.show(around: up); $0.orderFrontRegardless() }
         let b = AreaFrame()
         b.show(up, on: f, grips: AreaEdit.grips(shaped: SavedSizes.shared.current.shape != nil))
         b.orderFrontRegardless()
@@ -332,8 +338,10 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         let y = up.minY - size.height - 14 >= room.minY ? up.minY - size.height - 14 : max(up.minY, room.minY) + 14
         p.setFrameOrigin(NSPoint(x: min(max(up.midX - size.width / 2, room.minX + 8), room.maxX - size.width - 8), y: y))
     }
+    private func clearDims() { dims.forEach { $0.orderOut(nil) }; dims = [] }
     private func hideControls() {
         held = nil
+        clearDims()
         clock?.invalidate(); clock = nil
         // Where the camera picture was left is where it starts out in the editor.
         if let bubble, let (_, r, screen, _) = chosen { placed = bubble.place(in: Self.onScreen(r, screen)) }
@@ -395,7 +403,7 @@ final class AreaFrame: NSPanel {
         setFrame(f, display: false)
         view.area = CGRect(x: up.minX - f.minX, y: f.maxY - up.maxY, width: up.width, height: up.height)
         view.grips = grips
-        view.needsDisplay = true
+        view.refresh()
         ignoresMouseEvents = grips == nil
     }
     /// Where the line and the handles are drawn, for checking.
@@ -406,20 +414,42 @@ private final class FrameView: NSView {
     override var isFlipped: Bool { true }
     /// Just outside the area, or just inside the screen's edge where the area reaches it.
     var line: CGRect { area.insetBy(dx: -2, dy: -2).intersection(bounds.insetBy(dx: 1, dy: 1)) }
+    /// The dashes and their light show while the area can still be changed. Once it's recording, it's a still red line.
+    private let outline = AreaOutline(), handles = (0..<8).map { _ in NSView() }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        addSubview(outline)
+        for h in handles {
+            h.wantsLayer = true; h.layer?.backgroundColor = NSColor.white.cgColor; h.layer?.cornerRadius = 2.5; h.layer?.borderWidth = 1.5
+            addSubview(h)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    func refresh() {
+        outline.isHidden = grips == nil
+        if grips != nil { outline.show(AreaOutline.box(around: area, in: bounds)) }
+        let spots = (grips ?? []).filter { $0 != .body }
+        for (i, h) in handles.enumerated() {
+            h.isHidden = i >= spots.count
+            guard i < spots.count else { continue }
+            let c = AreaEdit.point(spots[i], on: line)
+            h.frame = NSRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11)
+            h.layer?.borderColor = ToolbarPrefs.shared.theme.pointer.edge.cgColor
+        }
+        needsDisplay = true
+    }
     override func draw(_ dirtyRect: NSRect) {
         let r = line
         if grips != nil {
             // Barely there, but enough that a press on the line stays with koolShot instead of the app behind.
             let band = NSBezierPath(rect: r); band.lineWidth = 14
             NSColor.black.withAlphaComponent(0.02).setStroke(); band.stroke()
+            return
         }
         let path = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4); path.lineWidth = 2
         NSColor.systemRed.setStroke(); path.stroke()
-        for g in grips ?? [] {
-            let c = AreaEdit.point(g, on: r), box = NSBezierPath(roundedRect: NSRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10), xRadius: 2.5, yRadius: 2.5)
-            NSColor.white.setFill(); box.fill()
-            box.lineWidth = 1.5; NSColor.systemRed.setStroke(); box.stroke()
-        }
     }
 }
 

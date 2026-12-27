@@ -666,6 +666,31 @@ enum SelfTest {
         drag(freshOverlay(recording: true), [CGPoint(x: 500, y: 300), CGPoint(x: 700, y: 450)])
         if case .area(let r)? = picked { check(r == spot4(500, 300, 200, 150), "an area to record goes straight to the Record button, where it has handles") } else { check(false, "an area to record is chosen on release") }
         picked = nil
+        do {
+            let was = Prefs.defaults.object(forKey: Dim.key)
+            defer { Prefs.defaults.set(was, forKey: Dim.key) }
+            Prefs.defaults.set(20.0, forKey: Dim.key); let low = (Dim.waiting, Dim.chosen)
+            Prefs.defaults.set(400.0, forKey: Dim.key); let high = Dim.chosen
+            Prefs.defaults.set(0.0, forKey: Dim.key); let off = Dim.chosen
+            Prefs.defaults.removeObject(forKey: Dim.key)
+            check(low.1 == 0.2 && low.0 == 0.1 && high == 0.9 && off == 0 && Dim.chosen == 0.65, "how dark it goes can be set, from none to 90%, and is 65% to begin with")
+            let v = NSHostingView(rootView: Form { DimSettings() }.formStyle(.grouped)); v.frame = CGRect(x: 0, y: 0, width: 520, height: 320)
+            v.layoutSubtreeIfNeeded(); v.display(); snapshot(v, output.appendingPathComponent("dimming.png"))
+            // The area keeps its own colors and everything around it goes clearly dark.
+            let o = freshOverlay(); let waiting = o.dimming
+            o.press(CGPoint(x: 500, y: 300)); o.drag(to: CGPoint(x: 700, y: 450))
+            let r = o.area ?? .zero
+            func covers(_ p: CGPoint) -> CGFloat { o.subviews.filter { !$0.isHidden && $0.frame.contains(p) && $0.layer?.contents == nil }.compactMap { $0.layer?.backgroundColor?.alpha }.max() ?? 0 }
+            check(waiting < 0.4 && o.dimming >= 0.6 && covers(CGPoint(x: r.midX, y: r.midY)) < 0.02 && [CGPoint(x: r.midX, y: r.minY - 9), CGPoint(x: r.midX, y: r.maxY + 40), CGPoint(x: r.minX - 9, y: r.midY), CGPoint(x: r.maxX + 9, y: r.midY)].allSatisfy { covers($0) >= 0.6 }, "while an area is chosen it keeps its colors, and everything around it is clearly darker than before")
+            let line = o.subviews.compactMap { $0 as? AreaOutline }.first
+            check(line?.isHidden == false && line?.frame == r.insetBy(dx: -AreaOutline.width, dy: -AreaOutline.width) && line?.isRunning == AreaOutline.moves, "a dashed outline goes just outside the area, with its light running")
+            let lit = Prefs.defaults.object(forKey: AreaOutline.key)
+            Prefs.defaults.set(false, forKey: AreaOutline.key); o.drag(to: CGPoint(x: 710, y: 460))
+            check(line?.isRunning == false && line?.isHidden == false, "the light can be turned off, leaving the dashes still")
+            Prefs.defaults.set(true, forKey: AreaOutline.key); o.drag(to: CGPoint(x: 700, y: 450))
+            Prefs.defaults.set(lit, forKey: AreaOutline.key)
+        }
+        picked = nil
         let quick = freshOverlay(); quick.adjusts = false
         drag(quick, [CGPoint(x: 500, y: 300), CGPoint(x: 700, y: 450)])
         if case .area(let r)? = picked { check(r == spot4(500, 300, 200, 150) && !Prefs.adjustArea, "with adjusting off, as it is to begin with, letting go captures at once") } else { check(false, "with adjusting off, letting go captures at once") }
@@ -675,7 +700,77 @@ enum SelfTest {
               "a recording's outline is held by its line and handles, leaving the inside free")
         let wide = AreaEdit.move(.bottomRight, spot4(100, 100, 320, 180), by: CGPoint(x: 5, y: 300), in: spot4(0, 0, 900, 560), shape: CGSize(width: 16, height: 9))
         check(wide.origin == CGPoint(x: 100, y: 100) && abs(wide.width / wide.height - 16.0 / 9) < 0.001 && wide.maxY <= 560 && wide.height > 400, "with a set size, a corner keeps the shape")
-        check(KCursor.shared.hotSpot == KCursor.tip, "the pointer's spot is the tip of the k's arrow")
+        do {
+            // The pointers to choose from. Each is measured, large, against the exact spot it promises.
+            let was = Prefs.defaults.object(forKey: AreaPointer.key)
+            defer { Prefs.defaults.set(was, forKey: AreaPointer.key) }
+            Prefs.defaults.removeObject(forKey: AreaPointer.key)
+            check(AreaPointer.chosen == .k && AreaPointer.now().hotSpot == KCursor.tip, "the k is the pointer to begin with, and its spot is the tip of the arrow")
+            Prefs.defaults.set("gone", forKey: AreaPointer.key)
+            check(AreaPointer.chosen == .k, "a pointer that isn't known is the k")
+            /// Whether there's ink at a place in the picture, in the pointer's own points.
+            func ink(_ p: AreaPointer, _ c: Grip = .topLeft) -> (CGFloat, CGFloat) -> Bool {
+                let k: CGFloat = 8, n = Int(p.size * k), rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: n, pixelsHigh: n, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                p.image(at: c, scale: k).draw(in: NSRect(x: 0, y: 0, width: n, height: n)); NSGraphicsContext.restoreGraphicsState()
+                return { x, y in let i = Int(x * k), j = Int(y * k); return i >= 0 && j >= 0 && i < n && j < n && (rep.colorAt(x: i, y: j)?.alphaComponent ?? 0) > 0.5 }
+            }
+            for p in [AreaPointer.crosshair, .target, .viewfinder, .bright, .classic] {
+                let on = ink(p), c = p.size / 2
+                func reach(_ dx: CGFloat, _ dy: CGFloat) -> CGFloat { stride(from: c - 0.1, to: 0, by: -0.1).first { d in stride(from: -c + 0.1, to: c, by: 0.4).contains { on(c + dx * d + dy * $0, c + dy * d + dx * $0) } } ?? 0 }
+                let all = [reach(1, 0), reach(-1, 0), reach(0, 1), reach(0, -1)]
+                check(p.cursor().hotSpot == CGPoint(x: c, y: c) && on(c, c) && all.max()! - all.min()! < 0.25 && all.min()! > 5 && all.max()! < c, "the \(p.title) pointer is exactly centred on its spot, and nothing is cut off")
+            }
+            do {
+                let on = ink(.k), t = KCursor.tip, along = stride(from: CGFloat(0.4), to: 22, by: 0.4)
+                // Nothing of the k is past the corner but the two short lines, which start clear of it, and nothing is cut off.
+                let outside = along.allSatisfy { !on(t.x - 1.8 - $0, t.y - 0.3) && !on(t.x + 0.3, t.y + 1.8 + $0) }
+                let edges = stride(from: CGFloat(0), to: KCursor.size, by: 0.2).allSatisfy { !on($0, 0.05) && !on($0, KCursor.size - 0.05) && !on(0.05, $0) && !on(KCursor.size - 0.05, $0) }
+                check(on(t.x - 0.3, t.y + 0.3) && on(t.x - 5, t.y + 0.3) && on(t.x - 0.3, t.y + 5) && outside && edges, "the corner of the k's arrow is exactly the corner of the area")
+            }
+            for g in [Grip.topLeft, .topRight, .bottomRight, .bottomLeft] {
+                let on = ink(.corner, g), s = AreaPointer.corner.spot(at: g), h: CGFloat = g.dx > 0 ? -1 : 1, v: CGFloat = g.dy > 0 ? -1 : 1
+                let clear = stride(from: CGFloat(0.3), to: 20, by: 0.5).allSatisfy { a in stride(from: CGFloat(0.3), to: 20, by: 0.5).allSatisfy { b in !on(s.x + h * a, s.y + v * b) } }
+                check(clear && on(s.x - h * 0.3, s.y + v * 5) && on(s.x + h * 5, s.y - v * 0.3), "the Corner pointer touches the \(g) corner from outside, covering nothing inside")
+            }
+            let tip = ink(.arrow), at = AreaPointer.arrow.spot()
+            check(tip(at.x + 0.3, at.y + 0.9) && !tip(at.x - 1.6, at.y) && !tip(at.x, at.y - 1.6), "the Arrow's tip is its spot")
+            check(AreaPointer.allCases.allSatisfy { p in let i = p.cursor().image.size; return i.width == p.size && i.width <= 64 }, "every pointer can be made")
+            // Their colors go with the toolbar's look, and changing it changes them.
+            let look = ToolbarPrefs.shared.theme
+            func light(_ c: NSColor) -> CGFloat { func f(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }; let c = c.usingColorSpace(.sRGB)!; return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent) }
+            func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat { let x = light(a), y = light(b); return (max(x, y) + 0.05) / (min(x, y) + 0.05) }
+            check(ToolbarTheme.all.allSatisfy { contrast($0.pointer.edge, $0.pointer.body) > 7 && contrast($0.pointer.edge, $0.pointer.line) > 3.5 }, "in every look the pointer has a dark edge and a light body, so it shows on any screen")
+            var arrows: [NSCursor] = []
+            for t in ToolbarTheme.all { ToolbarPrefs.shared.theme = t; arrows.append(AreaPointer.now()) }
+            ToolbarPrefs.shared.theme = ToolbarTheme.all[1]
+            let tipColor = NSBitmapImageRep(data: AreaPointer.k.image(scale: 8).tiffRepresentation!)!, scaleX = CGFloat(tipColor.pixelsWide) / KCursor.size
+            let seen = tipColor.colorAt(x: Int((KCursor.tip.x - 2.6) * scaleX), y: Int((KCursor.tip.y + 2.6) * scaleX))?.usingColorSpace(.sRGB)
+            check(Set(arrows.map(ObjectIdentifier.init)).count == ToolbarTheme.all.count && (seen.map { $0.redComponent > 0.9 && $0.greenComponent < 0.35 && $0.blueComponent > 0.7 } ?? false), "changing the toolbar's look changes the pointer's colors with it")
+            let shots = NSHostingView(rootView: Form { PointerSettings() }.formStyle(.grouped)); shots.frame = CGRect(x: 0, y: 0, width: 520, height: 320)
+            shots.layoutSubtreeIfNeeded(); shots.display(); snapshot(shots, output.appendingPathComponent("pointers-neon.png"))
+            ToolbarPrefs.shared.theme = look
+            // The area's corners are exactly where the button went down and where it came up, whichever way it's dragged.
+            Prefs.defaults.set("corner", forKey: AreaPointer.key)
+            var exact = true, turned: [Grip] = []
+            for to in [CGPoint(x: 640.5, y: 470.5), CGPoint(x: 210.5, y: 480), CGPoint(x: 230, y: 90.5), CGPoint(x: 700, y: 101)] {
+                let o = freshOverlay(recording: true), from = CGPoint(x: 400.5, y: 300)
+                func event(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: o.convert(p, to: nil), modifierFlags: [], timestamp: 0, windowNumber: o.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+                picked = nil
+                o.mouseDown(with: event(.leftMouseDown, from)); o.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2)))
+                o.mouseUp(with: event(.leftMouseUp, to)); turned.append(o.corner)
+                if case .area(let r)? = picked { exact = exact && r == CGRect(x: min(from.x, to.x), y: min(from.y, to.y), width: abs(to.x - from.x), height: abs(to.y - from.y)) } else { exact = false }
+            }
+            check(exact, "the area runs exactly from where the button went down to where it was let go, to the half point")
+            check(turned == [.bottomRight, .bottomLeft, .topLeft, .topRight], "the Corner pointer turns to the corner being dragged")
+            picked = nil
+            let far = freshOverlay(recording: true)
+            drag(far, [CGPoint(x: 500, y: 300), CGPoint(x: far.bounds.maxX - 0.5, y: far.bounds.maxY - 0.5)])
+            if case .area(let r)? = picked { check(r.maxX == far.bounds.maxX && r.maxY == far.bounds.maxY, "the last pixels at the screen's edges can be chosen") } else { check(false, "the last pixels at the screen's edges can be chosen") }
+            picked = nil
+            let v = NSHostingView(rootView: Form { PointerSettings() }.formStyle(.grouped)); v.frame = CGRect(x: 0, y: 0, width: 520, height: 320)
+            v.layoutSubtreeIfNeeded(); v.display(); snapshot(v, output.appendingPathComponent("pointers.png"))
+        }
         if let big = KCursor.image(size: 256).tiffRepresentation, let rep = NSBitmapImageRep(data: big) {
             try? rep.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("cursor.png"))
         }

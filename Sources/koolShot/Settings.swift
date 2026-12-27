@@ -135,6 +135,8 @@ private struct GeneralSettings: View {
             } header: { Text("After dragging over an area") } footer: {
                 Text(adjustArea ? "The area waits with handles. Press Return, double-click it, or click Capture." : "The screenshot is taken the moment you let go of the mouse.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
+            PointerSettings()
+            DimSettings()
             Section("After taking a screenshot") { Toggle("Copy it to the clipboard right away", isOn: $copyOnCapture) }
             Section("After saving") { Toggle("Close the editor", isOn: $closeAfterSaving) }
             Section("After copying a screenshot") { Toggle("Close the editor", isOn: $closeAfterCopying) }

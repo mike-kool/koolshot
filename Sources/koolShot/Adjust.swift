@@ -53,47 +53,43 @@ enum AreaEdit {
 }
 
 /// koolShot's own pointer for choosing what to capture: the k from the logo, whose arm is an arrow.
-/// The tip of that arrow is the exact spot a drag starts from, marked with a ring and two short lines.
+/// The outermost corner of that arrow is the exact spot a drag starts from, with two short lines running on from it.
 @MainActor
 enum KCursor {
     /// Where the tip is in the picture, from its top left.
-    nonisolated static let tip = CGPoint(x: 22, y: 10)
-    static let shared = NSCursor(image: image(), hotSpot: tip)
+    nonisolated static let tip = CGPoint(x: 24, y: 11), size: CGFloat = 36
 
-    static func image(size: CGFloat = 32) -> NSImage {
+    static func image(size: CGFloat = KCursor.size, colors: ToolbarTheme.Pointer = ToolbarTheme.standard.pointer) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
-            let s = size / 32
+            let s = size / KCursor.size
             let t = NSAffineTransform(); t.scale(by: s); t.concat()
-            let dark = NSColor(srgbRed: 0.05, green: 0.16, blue: 0.19, alpha: 1), red = NSColor(srgbRed: 1, green: 0.35, blue: 0.24, alpha: 1)
-            // The logo's own 120-unit drawing, placed so the arrow's tip (88, 28) lands on the hot spot.
-            let k: CGFloat = 0.31
-            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: tip.x + (x - 88) * k, y: tip.y + (y - 28) * k) }
-            func stroke(_ color: NSColor, _ width: CGFloat, _ build: (NSBezierPath) -> Void) {
-                let p = NSBezierPath(); p.lineWidth = width; p.lineCapStyle = .round; p.lineJoinStyle = .round; build(p); color.setStroke(); p.stroke()
+            let dark = colors.edge, red = colors.accent
+            // The logo's own 120-unit drawing, placed so the arrow's outermost corner, dark edge and all, is the hot spot itself.
+            let k: CGFloat = 0.31, edge = 17 * k / 2
+            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: tip.x - edge + (x - 88) * k, y: tip.y + edge + (y - 28) * k) }
+            func stroke(_ color: NSColor, _ width: CGFloat, sharp: Bool = false, _ build: (NSBezierPath) -> Void) {
+                let p = NSBezierPath(); p.lineWidth = width; p.lineCapStyle = .round; p.lineJoinStyle = sharp ? .miter : .round; build(p); color.setStroke(); p.stroke()
             }
             let letter: (NSBezierPath) -> Void = { p in
                 p.move(to: pt(42, 32)); p.line(to: pt(42, 90))
                 p.move(to: pt(58, 66)); p.line(to: pt(80, 90))
             }
             let arrow: (NSBezierPath) -> Void = { p in
-                p.move(to: pt(44, 74)); p.line(to: pt(86, 30))
+                p.move(to: pt(44, 74)); p.line(to: pt(84, 32))
                 p.move(to: pt(62, 28)); p.line(to: pt(88, 28)); p.line(to: pt(88, 54))
             }
-            // Two short lines carry the arrowhead's sides on past the tip, so the four of them cross at it.
+            // Two short lines carry on past the corner, so all four sides meet at the hot spot.
             let sight: (NSBezierPath) -> Void = { p in
-                p.move(to: NSPoint(x: tip.x + 4.5, y: tip.y)); p.line(to: NSPoint(x: tip.x + 9, y: tip.y))
-                p.move(to: NSPoint(x: tip.x, y: tip.y - 4.5)); p.line(to: NSPoint(x: tip.x, y: tip.y - 9))
+                p.move(to: NSPoint(x: tip.x + 3.6, y: tip.y)); p.line(to: NSPoint(x: tip.x + 8.2, y: tip.y))
+                p.move(to: NSPoint(x: tip.x, y: tip.y - 3.6)); p.line(to: NSPoint(x: tip.x, y: tip.y - 8.2))
             }
             // A dark edge under everything keeps it readable on any background.
-            stroke(dark, 17 * k) { letter($0); arrow($0) }
+            stroke(dark, 17 * k, letter)
+            stroke(dark, 17 * k, sharp: true, arrow)
             stroke(dark, 3.2, sight)
-            stroke(.white, 11 * k, letter)
-            stroke(red, 11 * k, arrow)
-            stroke(.white, 1.4, sight)
-            let ring = NSBezierPath(ovalIn: NSRect(x: tip.x - 2.6, y: tip.y - 2.6, width: 5.2, height: 5.2))
-            dark.setFill(); ring.fill()
-            let dot = NSBezierPath(ovalIn: NSRect(x: tip.x - 1.5, y: tip.y - 1.5, width: 3, height: 3))
-            NSColor.white.setFill(); dot.fill()
+            stroke(colors.body, 11 * k, letter)
+            stroke(red, 11 * k, sharp: true, arrow)
+            stroke(colors.body, 1.4, sight)
             return true
         }
     }

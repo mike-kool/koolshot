@@ -23,6 +23,12 @@ You can change these, or turn them off, in Settings (⌘, or the gear in the edi
 | ⌃⇧3 | Capture the whole screen |
 | ⌃⇧5 | Choose an area to record; press again to start, and again to stop |
 
+## Choosing an area
+
+The area you drag keeps its own colors while everything around it goes dark, inside a dashed outline with a soft moving
+light. None of it is in the capture. In Settings under General you can choose the pointer (the K, or one of seven others), set the
+dimming from none to 90%, and turn the light off. The pointer and the outline match your toolbar look.
+
 ## Marking up
 
 | Tool | Key | Tool | Key |
