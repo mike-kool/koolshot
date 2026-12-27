@@ -39,7 +39,9 @@ struct Balance: Equatable {
 @MainActor
 final class Usage: ObservableObject {
     static let shared = Usage()
-    struct Month: Codable, Equatable { var name = "", scripts: [String: Tokens] = [:], credits = 0 }
+    struct Month: Codable, Equatable { var name = "", scripts: [String: Tokens] = [:], credits = 0
+        /// Characters spoken by Grok, which is what it charges by. Months kept by older versions don't have it.
+        var characters: Int? }
     @Published private var kept = Month()
     private static func name(_ d: Date) -> String { let c = Calendar.current.dateComponents([.year, .month], from: d); return "\(c.year ?? 0)-\(c.month ?? 0)" }
     private init() { reload() }
@@ -48,6 +50,7 @@ final class Usage: ObservableObject {
     func month(_ now: Date = Date()) -> Month { kept.name == Self.name(now) ? kept : Month(name: Self.name(now)) }
     private func save(_ m: Month) { kept = m; Prefs.defaults.set(try? JSONEncoder().encode(m), forKey: "aiUsage") }
     func add(_ t: Tokens, for p: NarrationPrefs.Provider, now: Date = Date()) { var m = month(now); m.scripts[p.rawValue] = (m.scripts[p.rawValue] ?? Tokens(read: 0, written: 0)) + t; save(m) }
+    func add(characters: Int, now: Date = Date()) { var m = month(now); m.characters = (m.characters ?? 0) + characters; save(m) }
     func add(credits: Int, now: Date = Date()) { var m = month(now); m.credits += credits; save(m) }
 }
 
@@ -64,6 +67,7 @@ struct UsageSection: View {
             if used.isEmpty { LabeledContent("Scripts", value: "Nothing yet") }
             ForEach(used) { p in LabeledContent(p.title, value: m.scripts[p.rawValue]!.text) }
             LabeledContent("ElevenLabs", value: m.credits == 0 ? "Nothing yet" : "\(m.credits.formatted()) credits")
+            if let c = m.characters { LabeledContent("Grok voices", value: "\(c.formatted()) characters") }
             HStack {
                 Text("ElevenLabs account"); Spacer()
                 if let balance { Text(balance.text).foregroundStyle(.secondary) }

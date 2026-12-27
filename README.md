@@ -120,11 +120,13 @@ In a video, a blur stays in one place. If the page scrolls, what you hid can mov
 
 Off until you agree to its terms and turn it on in Settings, under AI Narration, with your own keys.
 
-- Say what a recording is for; koolShot gets a script timed to it, and ElevenLabs speaks it in the voice you pick.
+- Say what a recording is for; koolShot gets a script timed to it, and ElevenLabs or Grok speaks it in the voice you pick.
+- Star the voices you like. Favorites are always at the top of the list.
 - Background music and sound effects are optional. Change what's suggested, or use your own music file.
 - Voice, music and effects each get their own sound row, to mute, fade, trim or level separately.
-- The tokens and ElevenLabs credits used are shown for each narration and for the month.
-- The ElevenLabs key needs access to Text to Speech and Voices, plus Music (a paid plan) and Sound Effects if you use them, and User to show your balance.
+- The tokens, ElevenLabs credits and Grok characters used are shown for each narration and for the month.
+- Save a key for each service you use and switch between them in the Narrate window. Every script and take is kept so you can compare them before using one.
+- Music and sound effects always come from ElevenLabs. That key needs access to Text to Speech and Voices, plus Music (a paid plan) and Sound Effects if you use them, and User to show your balance.
 
 ## Privacy
 

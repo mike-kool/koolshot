@@ -11,7 +11,7 @@ enum NarrationPrefs {
     static let terms = """
     1. It's optional. koolShot works without AI narration, and it stays off until you turn it on here.
 
-    2. What is sent. When you press Write Script, koolShot sends the script service you chose (Anthropic, Google, OpenAI, DeepSeek or another you name): the text it can read on screen in that recording, a list of what you drew and when, and what you typed about the video. When you press Make Voice, it sends the script to ElevenLabs, and, if you chose them, the descriptions of the music and sound effects to make. The video itself and your own sound are not sent.
+    2. What is sent. When you press Write Script, koolShot sends the script service you chose (Anthropic, Google, OpenAI, DeepSeek or another you name): the text it can read on screen in that recording, a list of what you drew and when, and what you typed about the video. When you press Make Voice, it sends the script to the voice service you chose (ElevenLabs, or xAI, which makes Grok), and, if you chose them, the descriptions of the music and sound effects to ElevenLabs. Playing a sample of a Grok voice sends one short greeting to xAI. The video itself and your own sound are not sent.
 
     3. Who receives it. Those companies do, under their own terms and privacy policies. koolShot's maker never receives your recording, your script or your keys.
 
@@ -54,11 +54,27 @@ enum NarrationPrefs {
     static var provider: Provider {
         Provider(rawValue: Prefs.defaults.string(forKey: "aiProvider") ?? "") ?? (Secrets.has(.script(.deepseek)) ? .deepseek : .anthropic)
     }
-    static var model: String { let m = (Prefs.defaults.string(forKey: provider.modelKey) ?? "").trimmingCharacters(in: .whitespaces); return m.isEmpty ? provider.model : m }
-    static var address: String { provider == .other ? (Prefs.defaults.string(forKey: "aiAddress") ?? "") : provider.address }
+    static var model: String { model(for: provider) }
+    static func model(for p: Provider) -> String { let m = (Prefs.defaults.string(forKey: p.modelKey) ?? "").trimmingCharacters(in: .whitespaces); return m.isEmpty ? p.model : m }
+    static var address: String { address(for: provider) }
+    static func address(for p: Provider) -> String { p == .other ? (Prefs.defaults.string(forKey: "aiAddress") ?? "") : p.address }
+    /// The services that can write a script now: each has its own key, a model, and somewhere to send to.
+    static var writers: [Provider] { Provider.allCases.filter { Secrets.has(.script($0)) && !model(for: $0).isEmpty && Narrator.endpoint(address(for: $0), $0.kind, model: model(for: $0)) != nil } }
+    /// The one a narration begins with: the one in Settings, or another with a key if that one has none.
+    static var firstWriter: Provider? { let w = writers; return w.contains(provider) ? provider : w.first }
+    /// The voice a narration begins with, chosen the same way. Empty if there's none that can be used.
+    static var firstVoice: String {
+        let can = VoiceService.usable
+        if !VoiceService.plain(voice).isEmpty, can.contains(.of(voice)) { return voice }
+        for s in VoiceService.allCases where can.contains(s) {
+            let v = Prefs.defaults.string(forKey: s.voiceKey) ?? VoiceFavorites.shared.list.first { $0.service == s }?.id ?? s.firstVoice
+            if !VoiceService.plain(v).isEmpty { return v }
+        }
+        return ""
+    }
     static var voice: String { Prefs.defaults.string(forKey: "aiVoice") ?? "" }
-    /// Ready when it's on and there's a key for each service and a voice.
-    static var ready: Bool { on && Secrets.has(.script(provider)) && Secrets.has(.voice) && !voice.isEmpty && Narrator.endpoint(address, provider.kind, model: model) != nil && !model.isEmpty }
+    /// Ready when it's on, and there's a service with a key to write the script and one with a voice to speak it.
+    static var ready: Bool { on && firstWriter != nil && !firstVoice.isEmpty }
 }
 
 /// The person's keys for the two services, in the Mac's Keychain. They are never written to settings, projects or logs.
@@ -66,6 +82,7 @@ enum Secrets {
     /// One key for the voice, and one for each script service, so a key only ever goes to the company it's for.
     struct Key { let rawValue: String
         static let voice = Key(rawValue: "voice")
+        static let grokVoice = Key(rawValue: "voice-grok")
         static func script(_ p: NarrationPrefs.Provider) -> Key { Key(rawValue: p == .deepseek ? "script" : "script-\(p.rawValue)") }
     }
     nonisolated(unsafe) static var service = "com.mikekool.koolshot.ai"
@@ -120,10 +137,15 @@ enum Narrator {
         }
     }
     private static func answer(_ r: URLRequest, from who: String) async throws -> Data { try await costed(r, from: who).0 }
-    private static func costed(_ r: URLRequest, from who: String) async throws -> (Data, Int?) {
+    static func costed(_ r: URLRequest, from who: String) async throws -> (Data, Int?) {
         let (data, code, cost) = try await send(r)
         guard (200..<300).contains(code) else {
             let said = String(data: data.prefix(300), encoding: .utf8) ?? ""
+            // Grok answers a wrong key with an ordinary error, and quotes part of the key in it.
+            if who == VoiceService.grok.name {
+                if code == 400, said.localizedCaseInsensitiveContains("api key") { throw Problem("Grok didn't accept the key. Check it in Settings, under AI Narration.") }
+                if code == 402 || code == 403 { throw Problem("Grok wouldn't do that with this key. Check that your xAI account has credit, and that the key is allowed to use voices.") }
+            }
             throw Problem(code == 401 || code == 403 ? "\(who) didn't accept the key. Check it in Settings, under AI Narration." : code == 429 ? "\(who) says you've reached your limit. Check your plan or credits there." : "\(who) answered with an error (\(code)). \(said)")
         }
         return (data, cost)
@@ -289,11 +311,13 @@ enum Narrator {
         r.setValue(key, forHTTPHeaderField: "xi-api-key")
         return r
     }
-    static func voices(key: String) async throws -> [Voice] {
-        let data = try await answer(voicesRequest(key: key), from: "ElevenLabs")
-        guard let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let list = top["voices"] as? [[String: Any]] else { throw Problem("ElevenLabs' list of voices couldn't be read.") }
+    /// An address for a sample, only if it's a secure one.
+    static func secure(_ s: String?) -> URL? { s.flatMap { URL(string: $0) }.flatMap { $0.scheme == "https" && $0.host != nil ? $0 : nil } }
+    static func voices(_ service: VoiceService = .elevenlabs, key: String) async throws -> [Voice] {
+        let data = try await answer(service == .grok ? grokVoicesRequest(key: key) : voicesRequest(key: key), from: service.name)
+        guard let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let list = top["voices"] as? [[String: Any]] else { throw Problem("The list of voices from \(service.name) couldn't be read.") }
         return list.compactMap { v in (v["voice_id"] as? String).map {
-            Voice(id: $0, name: (v["name"] as? String) ?? $0, sample: (v["preview_url"] as? String).flatMap { URL(string: $0) }.flatMap { $0.scheme == "https" && $0.host != nil ? $0 : nil })
+            Voice(id: service.full($0), name: (v["name"] as? String) ?? $0, sample: secure(v["preview_url"] as? String))
         } }.sorted { $0.name.lowercased() < $1.name.lowercased() }
     }
     static func balanceRequest(key: String) -> URLRequest {
@@ -309,6 +333,7 @@ enum Narrator {
         return b
     }
     static func speechRequest(_ text: String, voice: String, key: String) -> URLRequest? {
+        if VoiceService.of(voice) == .grok { return grokSpeechRequest(text, voice: VoiceService.plain(voice), key: key) }
         // A voice ID is letters and digits. Anything else isn't put into an address.
         guard !voice.isEmpty, voice.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
               let u = URL(string: voiceHost + "/text-to-speech/\(voice)?output_format=mp3_44100_128") else { return nil }
@@ -336,20 +361,20 @@ enum Narrator {
     /// Speaks each line and lays them out as one sound file as long as the recording. Returns it with how many lines didn't fit.
     static func speak(_ lines: [Line], voice: String, key: String, kept: ClosedRange<Double>, cuts: [ClosedRange<Double>], duration: Double, into folder: URL,
                       used: @MainActor (Int) -> Void = { _ in }, progress: @escaping @MainActor (Double) -> Void) async throws -> (file: URL, dropped: Int) {
-        let fm = FileManager.default
+        let fm = FileManager.default, who = VoiceService.of(voice).name
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         var parts: [(url: URL, start: Double, length: Double)] = []
         defer { parts.forEach { try? fm.removeItem(at: $0.url) } }
         for (i, l) in lines.enumerated() {
             guard let r = speechRequest(l.text, voice: voice, key: key) else { throw Problem("That voice ID doesn't look right. Check it in Settings, under AI Narration.") }
-            let (data, cost) = try await costed(r, from: "ElevenLabs")
+            let (data, cost) = try await costed(r, from: who)
             // As each line comes back, so stopping halfway still counts what was spoken.
             await used(cost ?? l.text.count)
             let kind = data.starts(with: Data("RIFF".utf8)) ? "wav" : data.starts(with: Data("caff".utf8)) ? "caf" : "mp3"
             let u = folder.appendingPathComponent("line-\(i)-\(UUID().uuidString).\(kind)")
             try data.write(to: u)
             let long = try await AVURLAsset(url: u).load(.duration).seconds
-            guard long > 0 else { throw Problem("ElevenLabs sent back a sound that couldn't be played.") }
+            guard long > 0 else { throw Problem("\(who) sent back a sound that couldn't be played.") }
             parts.append((u, l.start, long))
             await progress(Double(i + 1) / Double(lines.count) * 0.9)
         }

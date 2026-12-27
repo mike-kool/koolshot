@@ -18,13 +18,14 @@ extension SelfTest {
     }
 
     static func narrationChecks(_ output: URL, _ movie: URL) {
-        let d = Prefs.defaults, keys = ["aiTermsAgreed", "aiNarration", "aiProvider", "aiModel", "aiModel-anthropic", "aiModel-google", "aiModel-openai", "aiAddress", "aiVoice", "aiLastIntent", "aiUsage", "aiMusic", "aiEffects"], old = keys.map { ($0, d.object(forKey: $0)) }
-        let realSend = Narrator.send, realService = Secrets.service
+        let d = Prefs.defaults, keys = ["aiTermsAgreed", "aiNarration", "aiProvider", "aiModel", "aiModel-anthropic", "aiModel-google", "aiModel-openai", "aiAddress", "aiVoice", "aiVoiceFavorites", "aiLastIntent", "aiUsage", "aiMusic", "aiEffects", "aiVoice-elevenlabs", "aiVoice-grok"], old = keys.map { ($0, d.object(forKey: $0)) }
+        let realSend = Narrator.send, realService = Secrets.service, realSamples = Narrator.samples
+        Narrator.samples = output.appendingPathComponent("voice-samples"); try? FileManager.default.removeItem(at: Narrator.samples)
         Secrets.service = "com.mikekool.koolshot.ai.check"
-        defer { NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice); Secrets.service = realService; Narrator.send = realSend; for (k, v) in old { d.set(v, forKey: k) }; Usage.shared.reload() }
+        defer { NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice); Secrets.set("", for: .grokVoice); Secrets.service = realService; Narrator.samples = realSamples; Narrator.send = realSend; for (k, v) in old { d.set(v, forKey: k) }; Usage.shared.reload(); VoiceFavorites.shared.reload() }
         keys.forEach { d.removeObject(forKey: $0) }
-        Usage.shared.reload()
-        NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice)
+        Usage.shared.reload(); VoiceFavorites.shared.reload()
+        NarrationPrefs.Provider.allCases.forEach { Secrets.set("", for: .script($0)) }; Secrets.set("", for: .voice); Secrets.set("", for: .grokVoice)
         d.set("deepseek", forKey: "aiProvider")
 
         // Off until the terms are agreed to and it's switched on.
@@ -36,7 +37,7 @@ extension SelfTest {
         check(!agreedOnly && NarrationPrefs.on && !NarrationPrefs.ready, "agreeing doesn't turn it on; the switch does, and it still needs keys and a voice")
         NarrationPrefs.agreed = false
         check(!NarrationPrefs.on && !d.bool(forKey: "aiNarration"), "taking back the agreement turns it off")
-        check(NarrationPrefs.terms.contains("optional") && NarrationPrefs.terms.contains("ElevenLabs") && NarrationPrefs.terms.contains("Keychain") && NarrationFeature.included, "the terms say what is sent, to whom, and where the keys are kept")
+        check(NarrationPrefs.terms.contains("optional") && NarrationPrefs.terms.contains("ElevenLabs") && NarrationPrefs.terms.contains("xAI") && NarrationPrefs.terms.contains("Keychain") && NarrationFeature.included, "the terms say what is sent, to whom, and where the keys are kept")
         NarrationPrefs.agreed = true; NarrationPrefs.on = true
 
         // Keys live in the Keychain, not in settings.
@@ -47,7 +48,7 @@ extension SelfTest {
         check(NarrationPrefs.ready && NarrationPrefs.model == "deepseek-v4-pro" && NarrationPrefs.address == "https://api.deepseek.com", "with both keys and a voice it's ready")
         // Each service has its own key and its own model, and is spoken to in its own way.
         d.set("anthropic", forKey: "aiProvider")
-        check(!NarrationPrefs.ready && !Secrets.has(.script(.anthropic)) && NarrationPrefs.model == "claude-opus-5-6", "a key saved for one service is never used for another")
+        check(NarrationPrefs.firstWriter == .deepseek && NarrationPrefs.writers == [.deepseek] && !Secrets.has(.script(.anthropic)) && NarrationPrefs.model == "claude-opus-5-6", "a key saved for one service is never used for another")
         d.set("claude-sonnet-5-6", forKey: "aiModel-anthropic")
         let was = NarrationPrefs.model; d.set("deepseek", forKey: "aiProvider")
         check(was == "claude-sonnet-5-6" && NarrationPrefs.model == "deepseek-v4-pro", "each service remembers its own model")
@@ -100,6 +101,11 @@ extension SelfTest {
                 let content = "{\"lines\":[{\"start\":0.2,\"text\":\"Here is the order summary.\"},{\"start\":2.2,\"text\":\"And the total.\"}]}"
                 return (try JSONSerialization.data(withJSONObject: ["choices": [["message": ["role": "assistant", "content": content]]], "usage": ["prompt_tokens": 900, "completion_tokens": 340]]), 200, nil)
             }
+            if host == "api.grok.com" {
+                if path.hasSuffix("/voices") { return (Data("{\"voices\":[{\"voice_id\":\"eve\",\"name\":\"Eve\",\"language\":\"en\"},{\"voice_id\":\"rex\",\"name\":\"Rex\"}]}".utf8), 200, nil) }
+                return (tone(0.8), 200, nil)
+            }
+            if path.hasSuffix("/messages") { return (Data("{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"lines\\\":[{\\\"start\\\":0.2,\\\"text\\\":\\\"Orders, at a glance.\\\"}]}\"}],\"usage\":{\"input_tokens\":100,\"output_tokens\":50}}".utf8), 200, nil) }
             if path.hasSuffix("/voices") { return (Data("{\"voices\":[{\"voice_id\":\"v2\",\"name\":\"Zed\",\"preview_url\":\"http://plain.example/zed.mp3\"},{\"voice_id\":\"v1\",\"name\":\"amy\",\"preview_url\":\"https://samples.example/amy.mp3\"}]}".utf8), 200, nil) }
             if path.hasSuffix("/music") { return noMusic ? (Data("{}".utf8), 402, nil) : (tone(3), 200, 300) }
             if path.hasSuffix("/sound-generation") { return (tone(0.6), 200, 40) }
@@ -109,6 +115,24 @@ extension SelfTest {
         let voices = waitFor(20, { try await Narrator.voices(key: "K") })
         check(voices?.map(\.name) == ["amy", "Zed"] && voices?.first?.id == "v1", "the voices on the account are listed by name")
         check(voices?.first?.sample?.absoluteString == "https://samples.example/amy.mp3" && voices?.last?.sample == nil, "each voice brings its free sample, and only from a secure address")
+        // Favorites: starred voices come first, and are kept with their name and sample.
+        do {
+            let f = VoiceFavorites.shared, all = voices ?? []
+            check(f.split(all).favorites.isEmpty && f.split(all).others.map(\.name) == ["amy", "Zed"], "with no favorites the voices are in one list")
+            if let zed = all.last { f.add(zed); f.add(zed) }
+            check(f.split(all).favorites.map(\.name) == ["Zed"] && f.split(all).others.map(\.name) == ["amy"], "a starred voice moves above the others, once")
+            f.add(.init(id: "pasted9", name: "Boss")); if let amy = all.first { f.add(amy) }
+            f.reload()
+            check(f.list.map(\.name) == ["amy", "Boss", "Zed"] && f.split([]).favorites.count == 3 && f.find("v1", in: [])?.sample?.absoluteString == "https://samples.example/amy.mp3", "favorites are remembered, with samples, before any list has loaded")
+            f.refresh(from: [.init(id: "v2", name: "Abe")])
+            check(f.list.map(\.name) == ["Abe", "amy", "Boss"], "a voice renamed at ElevenLabs is renamed here, and one that isn't in the list is kept")
+            f.remove("v2"); f.remove("v1"); f.reload()
+            check(f.list.map(\.id) == ["pasted9"] && f.split(all).others.count == 2, "taking the star off puts a voice back with the others")
+            f.add(all[1])
+            let v = NSHostingView(rootView: Form { VoicePicker(voice: .constant("v2"), voices: all); VoicePicker(voice: .constant("v1"), voices: all) }.formStyle(.grouped)); v.frame = CGRect(x: 0, y: 0, width: 420, height: 120)
+            v.layoutSubtreeIfNeeded(); v.display(); snapshot(v, output.appendingPathComponent("narration-favorites.png"))
+            f.remove("v2"); f.remove("pasted9")
+        }
         // Connect: one tiny question in each service's own format, and a plain answer either way.
         let base = URL(string: "https://x.example/v1")!
         func sent(_ k: NarrationPrefs.Provider.Kind) -> (URLRequest, [String: Any]) {
@@ -154,13 +178,15 @@ extension SelfTest {
         host.layoutSubtreeIfNeeded(); host.display(); snapshot(host, output.appendingPathComponent("narration-heard.png"))
         job.phase = .script; job.voice = "voiceXYZ789"; job.speak()
         while job.phase == .speaking, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        check(job.phase == .heard && asked.suffix(2).allSatisfy { $0 == "api.elevenlabs.io/v1/text-to-speech/voiceXYZ789" } && first.map { !FileManager.default.fileExists(atPath: $0.path) } == true && job.made?.file != first
-              && Prefs.defaults.string(forKey: "aiVoice") == "voiceABC123", "another voice can be chosen and the narration made again; the earlier try is thrown away and Settings keeps its voice")
+        check(job.phase == .heard && asked.suffix(2).allSatisfy { $0 == "api.elevenlabs.io/v1/text-to-speech/voiceXYZ789" } && first.map { FileManager.default.fileExists(atPath: $0.path) } == true && job.takes.count == 2 && job.made?.file != first
+              && Prefs.defaults.string(forKey: "aiVoice") == "voiceABC123", "another voice can be chosen and the narration made again; the earlier take is kept to compare, and Settings keeps its voice")
         job.phase = .script; job.voice = "voiceABC123"; job.speak()
         while job.phase == .speaking, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         let later = Calendar.current.date(byAdding: .month, value: 1, to: Date())!
         check(job.credits == 150 && Usage.shared.month().credits == 150 && Usage.shared.month(later).credits == 0, "every try is counted, and a new month starts from nothing")
+        let unused = job.takes.dropLast().map(\.file)
         job.use()
+        check(unused.count == 2 && unused.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) } && sound.map { FileManager.default.fileExists(atPath: $0.path) } == true, "using one take throws away the others")
         let long = sound.flatMap { u in waitFor(20, { try await AVURLAsset(url: u).load(.duration).seconds }) } ?? 0
         print("      narration: \(asked.count) requests, phase \(job.phase), sound \(String(format: "%.2f", long)) s, dropped \(dropped)")
         check(sound != nil && dropped == 0 && abs(long - clip.duration) < 0.3 && asked.suffix(2).allSatisfy { $0 == "api.elevenlabs.io/v1/text-to-speech/voiceABC123" }, "Make Voice has each line spoken and lays them out along the recording")
@@ -174,6 +200,7 @@ extension SelfTest {
             try? FileManager.default.removeItem(at: sound)
         }
         check(SoundTrack.names(URL(fileURLWithPath: "/x/a-both-narrated.mp4"), [2, 1, 1]) == ["Computer", "Microphone", "Narration"] && SoundTrack.names(URL(fileURLWithPath: "/x/a-narrated.mp4"), [1]) == ["Narration"], "the other sounds keep their names")
+        providerChecks(output, clip, asked: { asked })
         backingChecks(output, clip, asked: { asked }, answers: { noMusic = $0 })
         refuse = true
         let counted = Usage.shared.month().credits
@@ -245,6 +272,78 @@ extension SelfTest {
         check(NSPasteboard.general.string(forType: .string) == "https://koolshot.app" && Updates.shareItems.count == 2, "Copy Link to koolShot puts the site's address on the clipboard")
         }
         check(SettingsWindow.tabs.last?.title == "AI Narration" && !SettingsWindow.tabs.contains { $0.title == "AI Control" }, "AI narration has a Settings tab of its own, after the others, and nothing offers to let an AI drive koolShot")
+    }
+
+    /// Several services with keys at once: switching between them, and comparing what they make.
+    private static func providerChecks(_ output: URL, _ clip: Clip, asked: () -> [String]) {
+        let d = Prefs.defaults, end = Date().addingTimeInterval(90)
+        func settle(_ job: NarrationJob) { while job.busy || job.makingSample, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } }
+        func there(_ u: URL) -> Bool { FileManager.default.fileExists(atPath: u.path) }
+        let gr = Narrator.speechRequest("Hello", voice: "grok:eve", key: "GK"), gb = (gr?.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
+        check(gr?.url?.absoluteString == "https://api.grok.com/v1/tts" && gr?.value(forHTTPHeaderField: "Authorization") == "Bearer GK" && gr?.value(forHTTPHeaderField: "xi-api-key") == nil && gb?["voice_id"] as? String == "eve" && gb?["text"] as? String == "Hello" && gb?["language"] as? String == "auto"
+              && Narrator.speechRequest("x", voice: "grok:a/b", key: "K") == nil && Narrator.speechRequest("x", voice: "grok:", key: "K") == nil, "Grok is asked to speak the way its API expects")
+        check(VoiceService.of("abc123") == .elevenlabs && VoiceService.of("grok:eve") == .grok && VoiceService.plain("grok:eve") == "eve", "a voice says which service it's from, and older settings are still ElevenLabs'")
+        check(!VoiceService.usable.contains(.grok), "without a Grok key its voices aren't offered")
+        d.set("grok:eve", forKey: "aiVoice")
+        check(NarrationPrefs.firstVoice != "grok:eve", "a voice whose service has no key isn't begun with")
+        _ = Secrets.set("check-grok-key", for: .grokVoice); _ = Secrets.set("check-claude-key", for: .script(.anthropic))
+        check(Secrets.get(.voice) == "check-voice-key-456" && Secrets.get(.grokVoice) == "check-grok-key" && NarrationPrefs.writers == [.anthropic, .deepseek] && VoiceService.usable == [.elevenlabs, .grok] && NarrationPrefs.firstVoice == "grok:eve", "every key is kept at once")
+        check(waitFor(20, { try await Narrator.voices(.grok, key: "K") })?.map(\.id) == ["grok:eve", "grok:rex"], "Grok's voices are listed")
+        d.set("voiceABC123", forKey: "aiVoice"); d.set("deepseek", forKey: "aiProvider")
+
+        let real = Narrator.send
+        nonisolated(unsafe) var auth: [String: String] = [:]
+        Narrator.send = { r in auth[r.url?.host ?? ""] = (r.allHTTPHeaderFields ?? [:]).filter { ["authorization", "x-api-key", "xi-api-key"].contains($0.key.lowercased()) }.map(\.value).joined(); return try await real(r) }
+        defer { Narrator.send = real }
+        let job = NarrationJob(asset: clip.asset, marks: [], kept: 0...clip.duration, cuts: [], duration: clip.duration)
+        job.intent = "Explain it"
+        check(job.services == [.anthropic, .deepseek] && job.service == .deepseek && job.model == "deepseek-v4-pro", "the Narrate window offers each script service with a key, beginning with the one in Settings")
+        job.write(); settle(job)
+        job.lines[0].text = "My own words."
+        job.phase = .intent; job.service = .anthropic
+        let models = job.models; job.model = "claude-haiku-5-5"
+        let h = NSHostingView(rootView: NarrationView(job: job)); h.frame = CGRect(x: 0, y: 0, width: 560, height: NarrationView.height)
+        func picture(_ name: String) { h.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.2)); h.layoutSubtreeIfNeeded(); h.display(); snapshot(h, output.appendingPathComponent(name)) }
+        picture("narration-service.png")
+        job.write(); settle(job)
+        check(models.contains("claude-opus-5-6") && asked().last == "api.anthropic.com/v1/messages" && job.lines.map(\.text) == ["Orders, at a glance."] && job.drafts.count == 2 && job.drafts[1].title.contains("claude-haiku-5-5") && d.string(forKey: "aiProvider") == "deepseek", "another service and model can write the script, without changing Settings")
+        let two = job.draft
+        job.show(draft: job.drafts[0].id)
+        check(job.lines.first?.text == "My own words." && job.lines.count == 2, "the first script is still there, with the changes made to it")
+        job.speak(); settle(job)
+        let a = job.made
+        job.phase = .script; job.show(draft: two); job.voice = "grok:rex"
+        let spent = job.credits, wasSpoken = Usage.shared.month().characters ?? 0
+        job.speak(); settle(job)
+        let b = job.made
+        check(asked().last == "api.grok.com/v1/tts" && job.credits == spent && job.spoken == 20 && (Usage.shared.month().characters ?? 0) - wasSpoken == 20 && job.usedText.contains("Grok 20 characters") && job.usedText.contains("DeepSeek") && job.usedText.contains("Anthropic"), "Grok speaks it, and what each service used is counted apart")
+        check(auth["api.grok.com"] == "Bearer check-grok-key" && auth["api.anthropic.com"] == "check-claude-key" && auth["api.deepseek.com"] == "Bearer check-script-key-123" && auth["api.elevenlabs.io"] == "check-voice-key-456", "each key goes only to its own company")
+        check(job.takes.count == 2 && a?.file != b?.file && a.map { there($0.file) } == true && b.map { there($0.file) } == true && b?.title == "Rex (Grok), script 2 by Anthropic", "both takes are kept to compare")
+        picture("narration-compare.png")
+        if let a { job.show(take: a.id) }
+        check(job.made?.id == a?.id && job.voice == "voiceABC123" && job.lines.first?.text == "My own words.", "choosing a take goes back to its script and voice")
+        job.phase = .script; job.loadVoices()
+        while job.voices.isEmpty, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        check(Set(job.voices.map(\.service)) == [.elevenlabs, .grok], "voices from both services are in one list")
+        picture("narration-scripts.png")
+        job.voice = "grok:eve"; let n = asked().count
+        job.playSample(); settle(job); let once = asked().count; let madeOne = job.sample.map(there) == true
+        job.play(nil); job.playSample(); settle(job); job.play(nil)
+        check(once == n + 1 && asked().count == once && madeOne, "a Grok sample is made once and kept")
+        var kept: [URL] = []
+        job.onDone = { s, _ in kept = s.map(\.1) }
+        if let a { job.show(take: a.id) }
+        job.use()
+        check(kept == [a?.file].compactMap { $0 } && kept.allSatisfy(there) && b.map { !there($0.file) } == true, "the take that's used is kept, and the other thrown away")
+        kept.forEach { try? FileManager.default.removeItem(at: $0) }
+        // Only Grok: enough for a narration, without music from ElevenLabs.
+        _ = Secrets.set("", for: .voice); d.removeObject(forKey: "aiVoice")
+        check(NarrationPrefs.ready && NarrationPrefs.firstVoice.hasPrefix("grok:"), "a Grok key alone is enough to have a script spoken")
+        let solo = NarrationJob(asset: clip.asset, marks: [], kept: 0...clip.duration, cuts: [], duration: clip.duration)
+        solo.lines = [.init(start: 0.2, text: "Hello.")]; solo.wantsMusic = true; solo.style = "calm piano"; solo.speak(); settle(solo)
+        check(solo.phase == .heard && solo.sounds.map(\.0) == [.narration] && solo.backingNote.contains("no ElevenLabs key"), "without an ElevenLabs key the music is left out, and it says why")
+        solo.wantsMusic = false; solo.discard()
+        _ = Secrets.set("check-voice-key-456", for: .voice); _ = Secrets.set("", for: .grokVoice); _ = Secrets.set("", for: .script(.anthropic)); d.set("voiceABC123", forKey: "aiVoice")
     }
 
     /// Music and sound effects under a narration, with the same stand-in answering.

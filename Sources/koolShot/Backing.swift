@@ -164,8 +164,8 @@ struct BackingSettings: View {
             Toggle("Suggest background music", isOn: $music)
             Toggle("Suggest sound effects", isOn: $effects)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Your ElevenLabs key needs access to:").font(.caption.weight(.semibold))
-                Text("•  Text to Speech and Voices, for the narration\n•  Music, for background music (a paid ElevenLabs plan)\n•  Sound Effects, for effects\n•  User, to show your balance here").font(.caption).foregroundStyle(.secondary)
+                Text("Music and sound effects are always made by ElevenLabs, whoever speaks. That key needs access to:").font(.caption.weight(.semibold))
+                Text("•  Text to Speech and Voices, if ElevenLabs speaks\n•  Music, for background music (a paid ElevenLabs plan)\n•  Sound Effects, for effects\n•  User, to show your balance here").font(.caption).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         } header: { Text("Music and sound effects") } footer: {
             Text("These are the starting choices; you can change them for each narration, or use a music file of your own instead. Voice, music and effects each get their own sound row, so you can mute, fade or change one without touching the others.").font(.caption).foregroundStyle(.secondary)

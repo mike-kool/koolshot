@@ -470,7 +470,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         guard NarrationPrefs.ready else {
             let a = NSAlert()
             a.messageText = "AI narration isn't set up yet"
-            a.informativeText = "It needs a key for the script service, a key for ElevenLabs and a voice. Add them in Settings, under AI Narration."
+            a.informativeText = "It needs a key for the script service, a key for the voice service and a voice. Add them in Settings, under AI Narration."
             a.addButton(withTitle: "Open Settings"); a.addButton(withTitle: "Cancel")
             a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } }
             return

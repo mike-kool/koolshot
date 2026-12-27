@@ -9,15 +9,17 @@ enum NarrationFeature { static let included = true }
 struct NarrationSettings: View {
     @AppStorage("aiTermsAgreed", store: Prefs.defaults) private var agreed = 0
     @AppStorage("aiNarration", store: Prefs.defaults) private var on = false
-    @AppStorage("aiProvider", store: Prefs.defaults) private var provider = NarrationPrefs.Provider.deepseek.rawValue
+    @AppStorage("aiProvider", store: Prefs.defaults) private var provider = ""
     @State private var model = NarrationPrefs.model
     @AppStorage("aiAddress", store: Prefs.defaults) private var address = ""
     @AppStorage("aiVoice", store: Prefs.defaults) private var voice = ""
     @State private var scriptKey = ""
     @State private var voiceKey = ""
     @State private var hasScript = Secrets.has(.script(NarrationPrefs.provider))
-    @State private var hasVoice = Secrets.has(.voice)
+    @State private var hasVoice = Secrets.has(VoiceService.of(NarrationPrefs.voice).key)
+    @State private var hasEleven = Secrets.has(.voice)
     @State private var voices: [Narrator.Voice] = []
+    @ObservedObject private var favorites = VoiceFavorites.shared
     @State private var note = ""
     @State private var loading = false
     @State private var showTerms = false
@@ -27,6 +29,12 @@ struct NarrationSettings: View {
     @State private var voiceNote = ""
     @State private var player: AVPlayer?
     @State private var playing = ""
+    @State private var making = false
+    /// The services with a key saved, ticked in the lists.
+    @State private var writers = NarrationSettings.savedWriters
+    @State private var speakers = VoiceService.usable
+    private static var savedWriters: Set<String> { Set(NarrationPrefs.Provider.allCases.filter { Secrets.has(.script($0)) }.map(\.rawValue)) }
+    private var speaker: VoiceService { .of(voice) }
     private var ok: Bool { agreed >= NarrationPrefs.termsVersion }
     private var chosen: NarrationPrefs.Provider { NarrationPrefs.Provider(rawValue: provider) ?? NarrationPrefs.provider }
     /// Each service remembers its own model and has its own key.
@@ -45,7 +53,7 @@ struct NarrationSettings: View {
             }
             if on && ok {
                 Section {
-                    Picker("Service", selection: Binding(get: { chosen.rawValue }, set: { provider = $0; show(NarrationPrefs.Provider(rawValue: $0) ?? .anthropic) })) { ForEach(NarrationPrefs.Provider.allCases) { Text($0.title).tag($0.rawValue) } }
+                    Picker("Service", selection: Binding(get: { chosen.rawValue }, set: { provider = $0; show(NarrationPrefs.Provider(rawValue: $0) ?? .anthropic) })) { ForEach(NarrationPrefs.Provider.allCases) { Text($0.title + (writers.contains($0.rawValue) ? "  ✓" : "")).tag($0.rawValue) } }
                     if chosen == .other { TextField("Address", text: $address, prompt: Text("https://example.com/v1")) }
                     HStack {
                         TextField("Model", text: Binding(get: { model }, set: { model = $0; Prefs.defaults.set($0, forKey: chosen.modelKey); link = nil }), prompt: Text(chosen.model.isEmpty ? "The model's name" : chosen.model))
@@ -53,7 +61,7 @@ struct NarrationSettings: View {
                             Menu("Choose") { ForEach(chosen.models, id: \.self) { m in Button(m) { model = m; Prefs.defaults.set(m, forKey: chosen.modelKey); link = nil } } }.fixedSize().accessibilityLabel("Choose a model")
                         }
                     }
-                    key("API key", $scriptKey, has: hasScript) { hasScript = Secrets.set(scriptKey, for: .script(chosen)) && !scriptKey.trimmingCharacters(in: .whitespaces).isEmpty; scriptKey = ""; link = nil }
+                    key("API key", $scriptKey, has: hasScript) { hasScript = Secrets.set(scriptKey, for: .script(chosen)) && !scriptKey.trimmingCharacters(in: .whitespaces).isEmpty; scriptKey = ""; link = nil; writers = Self.savedWriters }
                     HStack(spacing: 8) {
                         Button(linking ? "Connecting…" : "Connect") { connect() }.disabled(!hasScript || linking).help("Asks \(chosen.company) one very short question, to check the key and the model work")
                         if let link {
@@ -62,26 +70,33 @@ struct NarrationSettings: View {
                         }
                     }
                 } header: { Text("Writes the script") } footer: {
-                    Text(chosen == .other ? "Any service that speaks the same language as OpenAI's chat API. The address must start with https." : "Uses your own \(chosen.company) account. The first model listed is the most capable; the others are faster and cost less. You can type any other model name.").font(.caption).foregroundStyle(.secondary)
+                    Text(chosen == .other ? "Any service that speaks the same language as OpenAI's chat API. The address must start with https." : "Uses your own \(chosen.company) account. Save a key for as many services as you like (✓ means saved). This one is used to begin with, and you can switch in the Narrate window. The first model listed is the most capable; the others are faster and cost less. You can type any other model name.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
-                    key("ElevenLabs API key", $voiceKey, has: hasVoice) { hasVoice = Secrets.set(voiceKey, for: .voice) && !voiceKey.trimmingCharacters(in: .whitespaces).isEmpty; voiceKey = ""; voices = [] }
+                    // The voice says which service it's from, so changing the service brings back the voice last used with it.
+                    Picker("Service", selection: Binding(get: { speaker }, set: { s in if s != speaker { voice = Prefs.defaults.string(forKey: s.voiceKey) ?? s.firstVoice } })) { ForEach(VoiceService.allCases) { Text($0.title + (speakers.contains($0) ? "  ✓" : "")).tag($0) } }
+                    key("\(speaker.name) API key", $voiceKey, has: hasVoice) { hasVoice = Secrets.set(voiceKey, for: speaker.key) && !voiceKey.trimmingCharacters(in: .whitespaces).isEmpty; voiceKey = ""; voices = []; hasEleven = Secrets.has(.voice); speakers = VoiceService.usable }
                     HStack {
                         Button(loading ? "Loading…" : "Load My Voices") { load() }.disabled(!hasVoice || loading)
-                        if !voices.isEmpty {
-                            Picker("", selection: $voice) { Text("Choose a voice").tag(""); ForEach(voices) { Text($0.name).tag($0.id) } }.labelsHidden()
-                            Button { play() } label: { Label(playing.isEmpty ? "Play Sample" : "Stop", systemImage: playing.isEmpty ? "play.circle" : "stop.circle") }
-                                .disabled(sample == nil && playing.isEmpty).help(sample == nil ? "Choose a voice from the list to hear it" : "Plays ElevenLabs' own short recording of this voice. It uses none of your credits.")
+                        if !voices.isEmpty || !favorites.list.isEmpty || !voice.isEmpty {
+                            VoicePicker(voice: $voice, voices: voices, unknown: "Voice ID below", naming: true)
+                            Button { play() } label: { Label(making ? "Making…" : playing.isEmpty ? "Play Sample" : "Stop", systemImage: playing.isEmpty ? "play.circle" : "stop.circle") }
+                                .disabled(making || (sample == nil && playing.isEmpty)).help(sample == nil ? "Choose a voice from the list to hear it" : speaker == .grok ? "The first time, Grok makes a short sample, which it charges for as about 60 characters. It's kept, so playing it again is free." : "Plays ElevenLabs' own short recording of this voice. It uses none of your credits.")
                         }
                     }
-                    TextField("Voice ID", text: $voice, prompt: Text("Or paste a voice ID"))
+                    TextField("Voice ID", text: Binding(get: { VoiceService.plain(voice) }, set: { voice = speaker.full($0.trimmingCharacters(in: .whitespaces)) }), prompt: Text("Or paste a voice ID"))
                     if !voiceNote.isEmpty { Label(voiceNote, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green) }
                 } header: { Text("Speaks it") } footer: {
-                    Text(note.isEmpty ? "Keys are kept in this Mac's Keychain and go only to the service they're for." : note).font(.caption).foregroundStyle(note.isEmpty ? Color.secondary : Color.red)
+                    Text(note.isEmpty ? (speaker == .grok ? "Uses your own xAI account: make a key at console.x.ai. Your script goes to xAI, under its terms, and it charges by the character. " : "") + "Keys are kept in this Mac's Keychain and go only to the service they're for." : note).font(.caption).foregroundStyle(note.isEmpty ? Color.secondary : Color.red)
                 }
                 BackingSettings()
-                UsageSection(hasVoice: hasVoice)
+                UsageSection(hasVoice: hasEleven)
             }
+        }
+        .onChange(of: voice) { old, new in
+            if !VoiceService.plain(new).isEmpty { Prefs.defaults.set(new, forKey: VoiceService.of(new).voiceKey) }
+            if !playing.isEmpty { play() }
+            if VoiceService.of(old) != VoiceService.of(new) { voices = []; voiceKey = ""; note = ""; voiceNote = ""; hasVoice = Secrets.has(VoiceService.of(new).key) }
         }
         .sheet(isPresented: $showTerms) {
             VStack(alignment: .leading, spacing: 12) {
@@ -98,23 +113,31 @@ struct NarrationSettings: View {
         }
     }
     private func load() {
-        guard let k = Secrets.get(.voice) else { return }
+        let s = speaker
+        guard let k = Secrets.get(s.key) else { return }
         loading = true; note = ""; voiceNote = ""
         Task {
-            do { voices = try await Narrator.voices(key: k); if voices.isEmpty { note = "That account has no voices yet." } else { voiceNote = "Connected. \(voices.count) voice\(voices.count == 1 ? "" : "s") to choose from, each with a sample that costs nothing to play." } } catch { note = error.localizedDescription + " You can still paste a voice ID." }
+            do { let got = try await Narrator.voices(s, key: k); guard s == speaker else { loading = false; return }; voices = got; favorites.refresh(from: voices); if voices.isEmpty { note = "That account has no voices yet." } else { voiceNote = "Connected. \(voices.count) voice\(voices.count == 1 ? "" : "s") to choose from, each with a sample\(s == .elevenlabs ? " that costs nothing to play" : " you can play")." } } catch { note = error.localizedDescription + " You can still paste a voice ID." }
             loading = false
         }
     }
-    /// The recording for the voice that's chosen, if it came from the list.
-    private var sample: URL? { voices.first { $0.id == voice }?.sample }
+    /// The recording for the voice that's chosen, if it came from the list or the favorites.
+    private var sample: URL? { Narrator.sample(of: voice, in: voices) }
     private func play() {
         player?.pause(); player = nil
         if !playing.isEmpty { playing = ""; return }
-        guard let u = sample else { return }
-        let p = AVPlayer(url: u)
-        player = p; playing = voice
-        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in Task { @MainActor in playing = ""; player = nil } }
-        p.play()
+        guard let u = sample, !making else { return }
+        let v = voice
+        making = u.isFileURL && !FileManager.default.fileExists(atPath: u.path)
+        Task {
+            do { try await Narrator.prepareSample(of: v, in: voices) } catch { making = false; note = error.localizedDescription; return }
+            making = false
+            guard v == voice, playing.isEmpty else { return }
+            let p = AVPlayer(url: u)
+            player = p; playing = v
+            NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in Task { @MainActor in playing = ""; player = nil } }
+            p.play()
+        }
     }
     private func connect() {
         let p = chosen, name = model.trimmingCharacters(in: .whitespaces)
@@ -146,38 +169,89 @@ final class NarrationJob: ObservableObject {
     /// How many characters the voice service will be asked to speak, which is what it charges by.
     var characters: Int { lines.reduce(0) { $0 + $1.text.count } }
     private var run = 0
-    /// What this narration has used so far, every try included.
-    @Published var tokens: Tokens?
+    /// What this narration has used so far at each script service, every try included.
+    @Published private var used: [(who: String, tokens: Tokens)] = []
+    var tokens: Tokens? { used.isEmpty ? nil : used.dropFirst().reduce(used[0].tokens) { $0 + $1.tokens } }
     @Published var credits = 0
+    /// Characters Grok has spoken.
+    @Published var spoken = 0
     @Published var balance: Balance?
     /// The same in words, or nothing before anything has been used.
     var usedText: String {
-        [tokens.map { "\(writer) \($0.text)" }, credits > 0 ? "ElevenLabs \(credits.formatted()) credits" + (balance.map { " (\($0.left.formatted()) left)" } ?? "") + (uncounted ? ", plus the music" : "") : nil].compactMap { $0 }.joined(separator: "  ·  ")
+        (used.map { "\($0.who) \($0.tokens.text)" } + [credits > 0 ? "ElevenLabs \(credits.formatted()) credits" + (balance.map { " (\($0.left.formatted()) left)" } ?? "") + (uncounted ? ", plus the music" : "") : nil, spoken > 0 ? "Grok \(spoken.formatted()) characters" : nil].compactMap { $0 }).joined(separator: "  ·  ")
     }
-    private var writer = ""
+    /// Who writes the script. It starts as the service in Settings and can be changed for each try, model and all.
+    @Published var service = NarrationPrefs.firstWriter ?? NarrationPrefs.provider { didSet { if service != oldValue { model = NarrationPrefs.model(for: service) } } }
+    @Published var model = NarrationPrefs.model(for: NarrationPrefs.firstWriter ?? NarrationPrefs.provider)
+    let services = NarrationPrefs.writers
+    var who: String { service == .other ? "the script service" : service.company }
+    /// The models to choose from: the service's own, and the one named in Settings.
+    var models: [String] { let own = service.models, set = NarrationPrefs.model(for: service); return own.contains(set) ? own : [set] + own }
+
+    /// A script that came back. Each is kept, with any changes made to it, so they can be compared.
+    struct Draft: Identifiable { let id = UUID(); let title: String, company: String; var lines: [Narrator.Line], style: String, effects: [Narrator.Effect] }
+    @Published private(set) var drafts: [Draft] = []
+    @Published private(set) var draft: UUID?
+    /// Puts what's been changed back into the script it belongs to.
+    private func stash() { if let i = drafts.firstIndex(where: { $0.id == draft }) { drafts[i].lines = lines; drafts[i].style = style; drafts[i].effects = effects } }
+    func show(draft id: UUID?) {
+        guard id != draft, let d = drafts.first(where: { $0.id == id }) else { return }
+        stash(); draft = d.id; lines = d.lines; style = d.style; effects = d.effects
+    }
+    /// A narration that was made: one script in one voice, with the music and effects made for it. Each is kept until one is used.
+    struct Take: Identifiable { let id = UUID(); let title: String, file: URL, dropped: Int, voice: String, voiceName: String, draft: UUID?, sounds: [(AddedSound, URL)], note: String }
+    @Published private(set) var takes: [Take] = []
+    @Published private(set) var take: UUID?
+    /// The take that's chosen now.
+    var made: Take? { takes.first { $0.id == take } }
+    /// Chooses a take, and goes back to the script and the voice it was made from.
+    func show(take id: UUID) {
+        guard id != take, let t = takes.first(where: { $0.id == id }) else { return }
+        play(nil); take = id; show(draft: t.draft); voice = t.voice
+    }
+    /// Everything made so far, to be thrown away except for what's used.
+    private var files: Set<URL> = []
+    private var closed = false
     /// Asks how many credits are left, once a voice has been made. It's free, and if the key isn't allowed to ask, nothing is shown.
     func loadBalance() {
         guard NarrationPrefs.on, let key = Secrets.get(.voice) else { return }
         Task { balance = try? await Narrator.balance(key: key) }
     }
     /// The voice this narration is spoken in. It starts as the one in Settings and can be changed for each try.
-    @Published var voice = NarrationPrefs.voice
+    @Published var voice = NarrationPrefs.firstVoice
     @Published var voices: [Narrator.Voice] = []
     @Published var voiceNote = ""
     /// What is playing now: a voice's sample or the narration just made.
     @Published var playing: URL?
-    /// The narration made last, waiting to be kept or made again in another voice.
-    private(set) var made: (file: URL, dropped: Int)?
     private var player: AVPlayer?, ended: NSObjectProtocol?
-    var voiceName: String { voices.first { $0.id == voice }?.name ?? "the voice from Settings" }
-    var sample: URL? { voices.first { $0.id == voice }?.sample }
-
-    /// Asks ElevenLabs which voices the account has, once. Listing them costs nothing.
-    func loadVoices() {
-        guard voices.isEmpty, NarrationPrefs.on, let key = Secrets.get(.voice) else { return }
+    var voiceName: String { VoiceFavorites.shared.find(voice, in: voices)?.name ?? (voice == NarrationPrefs.voice && speaker == .elevenlabs ? "the voice from Settings" : VoiceService.unlisted(voice)) }
+    var sample: URL? { Narrator.sample(of: voice, in: voices) }
+    var speaker: VoiceService { .of(voice) }
+    @Published private(set) var makingSample = false
+    /// Plays the chosen voice's sample, making it first if it has to be made.
+    func playSample() {
+        guard let u = sample, !makingSample else { return }
+        if playing == u { play(nil); return }
+        let v = voice
+        makingSample = u.isFileURL && !FileManager.default.fileExists(atPath: u.path)
         Task {
-            do { voices = try await Narrator.voices(key: key); voiceNote = voices.isEmpty ? "That ElevenLabs account has no voices yet." : "" }
-            catch { voiceNote = "The list of voices couldn't be loaded, so the voice from Settings is used. " + error.localizedDescription }
+            do { try await Narrator.prepareSample(of: v, in: voices) } catch { makingSample = false; voiceNote = error.localizedDescription; return }
+            makingSample = false
+            if v == voice, playing != u, phase == .script { play(u) }
+        }
+    }
+
+    /// Asks each service there's a key for which voices it has, once. Listing them costs nothing.
+    func loadVoices() {
+        guard voices.isEmpty, NarrationPrefs.on else { return }
+        Task {
+            var all: [Narrator.Voice] = [], notes: [String] = []
+            for s in VoiceService.allCases {
+                guard let key = Secrets.get(s.key) else { continue }
+                do { let got = try await Narrator.voices(s, key: key); all += got; if got.isEmpty { notes.append("Your \(s.name) account has no voices yet.") } }
+                catch { notes.append("The voices from \(s.name) couldn't be loaded, so only your favorites and the voice from Settings are here. " + error.localizedDescription) }
+            }
+            voices = all; VoiceFavorites.shared.refresh(from: all); voiceNote = notes.joined(separator: "\n")
         }
     }
     /// Plays a sound, or stops it if it's the one playing.
@@ -201,7 +275,7 @@ final class NarrationJob: ObservableObject {
     @Published var ownMusic: URL?
     @Published var effects: [Narrator.Effect] = []
     /// What went wrong with the music or the effects. The narration is kept all the same.
-    @Published var backingNote = ""
+    var backingNote: String { made?.note ?? "" }
     /// Made once and kept while other voices are tried, so they're not paid for twice.
     private(set) var music: (from: String, file: URL)?, fx: (from: [Narrator.Effect], file: URL)?
     private var readyEffects: [Narrator.Effect] { effects.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty && $0.start < length } }
@@ -211,9 +285,9 @@ final class NarrationJob: ObservableObject {
     var asksEffects: Bool { wantsEffects && !readyEffects.isEmpty && fx?.from != readyEffects }
     var effectCredits: Int { Int((readyEffects.reduce(0) { $0 + $1.seconds } * Narrator.effectCredits).rounded(.up)) }
     /// Everything to be added to the recording.
-    var sounds: [(AddedSound, URL)] {
-        guard let made else { return [] }
-        return [(.narration, made.file)] + (wantsMusic ? music.map { [(.music, $0.file)] } ?? [] : []) + (wantsEffects ? fx.map { [(.effects, $0.file)] } ?? [] : [])
+    var sounds: [(AddedSound, URL)] { made?.sounds ?? [] }
+    private func together(_ narration: URL) -> [(AddedSound, URL)] {
+        [(.narration, narration)] + (wantsMusic ? music.map { [(.music, $0.file)] } ?? [] : []) + (wantsEffects ? fx.map { [(.effects, $0.file)] } ?? [] : [])
     }
     func chooseMusic() {
         let p = NSOpenPanel(); p.allowedContentTypes = [.audio]; p.message = "Choose music you have the right to use."
@@ -239,49 +313,48 @@ final class NarrationJob: ObservableObject {
         }
     }
     /// Makes the music and effects that aren't made yet. A problem with either is noted, and the rest goes on.
-    private func makeBacking(key: String, folder: URL, still: () -> Bool) async {
-        backingNote = ""
+    private func makeBacking(key: String?, folder: URL, still: () -> Bool) async -> String {
         var notes: [String] = []
         func used(_ n: Int) { Usage.shared.add(credits: n); credits += n }
         let source = musicSource
         if wantsMusic, !source.isEmpty, music?.from != source {
-            if let m = music { try? FileManager.default.removeItem(at: m.file); music = nil }
+            music = nil
             step = ownMusic == nil ? "Making the music…" : "Adding your music…"
             do {
                 let f: URL
                 if let own = ownMusic { f = try await Narrator.lay(music: own, kept: kept, cuts: cuts, duration: duration, into: folder) }
-                else { f = try await Narrator.makeMusic(source, key: key, kept: kept, cuts: cuts, duration: duration, into: folder) { if let n = $0 { used(n) } else { uncounted = true } } }
-                music = (source, f)
+                else if let key { f = try await Narrator.makeMusic(source, key: key, kept: kept, cuts: cuts, duration: duration, into: folder) { if let n = $0 { used(n) } else { uncounted = true } } }
+                else { throw Narrator.Problem("ElevenLabs makes it, and there's no ElevenLabs key in Settings. You can use a music file of your own.") }
+                music = (source, f); files.insert(f)
             } catch { notes.append("No music: " + error.localizedDescription) }
         }
-        guard still() else { return }
+        guard still() else { return "" }
         let want = readyEffects
         if wantsEffects, fx?.from != want {
-            if let f = fx { try? FileManager.default.removeItem(at: f.file); fx = nil }
+            fx = nil
             if !want.isEmpty {
                 step = "Making the sound effects…"
-                do { fx = (want, try await Narrator.makeEffects(want, key: key, kept: kept, cuts: cuts, duration: duration, into: folder, used: used)) }
-                catch { notes.append("No sound effects: " + error.localizedDescription) }
+                do {
+                    guard let key else { throw Narrator.Problem("ElevenLabs makes them, and there's no ElevenLabs key in Settings.") }
+                    fx = (want, try await Narrator.makeEffects(want, key: key, kept: kept, cuts: cuts, duration: duration, into: folder, used: used))
+                    if let f = fx { files.insert(f.file) }
+                } catch { notes.append("No sound effects: " + error.localizedDescription) }
             }
         }
-        backingNote = notes.joined(separator: "\n")
+        return notes.joined(separator: "\n")
     }
     @Published private(set) var step = ""
     /// True when ElevenLabs made music without saying what it charged.
     @Published private var uncounted = false
 
-    /// Keeps the narration that was just made, and what goes with it.
+    /// Keeps the take that's chosen, and what goes with it. The others are thrown away.
     func use() {
         guard let m = made else { return }
-        let all = sounds
-        play(nil); made = nil
-        if wantsMusic { music = nil }; if wantsEffects { fx = nil }
-        discard(); onDone(all, m.dropped)
+        files.subtract(m.sounds.map(\.1))
+        discard(); onDone(m.sounds, m.dropped)
     }
-    /// Throws away a narration that was made and not kept.
-    private func discardVoice() { play(nil); if let m = made { try? FileManager.default.removeItem(at: m.file) }; made = nil }
     /// Throws away everything that was made and not kept.
-    func discard() { discardVoice(); [music?.file, fx?.file].compactMap { $0 }.forEach { try? FileManager.default.removeItem(at: $0) }; music = nil; fx = nil }
+    func discard() { closed = true; play(nil); takes = []; take = nil; music = nil; fx = nil; files.forEach { try? FileManager.default.removeItem(at: $0) }; files = [] }
 
     init(asset: AVAsset, marks: [Annotation], kept: ClosedRange<Double>, cuts: [ClosedRange<Double>], duration: Double) {
         self.asset = asset; self.marks = marks; self.kept = kept; self.cuts = cuts; self.duration = duration
@@ -289,11 +362,11 @@ final class NarrationJob: ObservableObject {
     }
     func write() {
         let want = intent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !want.isEmpty, !busy, NarrationPrefs.on, let key = Secrets.get(.script(NarrationPrefs.provider)), let url = Narrator.endpoint(NarrationPrefs.address, NarrationPrefs.provider.kind, model: NarrationPrefs.model) else { return }
+        let service = service, model = model.trimmingCharacters(in: .whitespaces), kind = service.kind, json = service != .other, who = service == .other ? "The script service" : service.company
+        guard !want.isEmpty, !busy, NarrationPrefs.on, !model.isEmpty, let key = Secrets.get(.script(service)), let url = Narrator.endpoint(NarrationPrefs.address(for: service), kind, model: model) else { return }
         Prefs.defaults.set(want, forKey: "aiLastIntent")
         run += 1; let mine = run
         phase = .reading; progress = 0
-        let service = NarrationPrefs.provider, model = NarrationPrefs.model, json = NarrationPrefs.provider != .other, kind = NarrationPrefs.provider.kind, who = NarrationPrefs.provider == .other ? "The script service" : NarrationPrefs.provider.company
         Task {
             do {
                 let seen = await Narrator.readings(asset, kept: kept, cuts: cuts) { [weak self] p in if self?.run == mine { self?.progress = p } }
@@ -302,28 +375,38 @@ final class NarrationJob: ObservableObject {
                 let notes = Narrator.notes(readings: seen, marks: marks, kept: kept, cuts: cuts)
                 let got = try await Narrator.write(intent: want, notes: notes, length: length, url: url, kind, from: who, key: key, model: model, json: json, music: wantsMusic && ownMusic == nil, effects: wantsEffects) { [weak self] t in
                     Usage.shared.add(t, for: service)
-                    if let self { tokens = (tokens ?? Tokens(read: 0, written: 0)) + t; writer = service == .other ? "Script" : service.company }
+                    guard let self else { return }
+                    let name = service == .other ? "Script" : service.company
+                    if let i = used.firstIndex(where: { $0.who == name }) { used[i].tokens = used[i].tokens + t } else { used.append((name, t)) }
                 }
                 guard run == mine else { return }
-                lines = got.lines; if let m = got.music { style = m }; if wantsEffects { effects = got.effects }; phase = .script
+                stash()
+                lines = got.lines; if let m = got.music { style = m }; if wantsEffects { effects = got.effects }
+                let company = service == .other ? "your service" : service.company
+                let d = Draft(title: "\(drafts.count + 1). \(company), \(model)", company: company, lines: lines, style: style, effects: effects)
+                drafts.append(d); draft = d.id; phase = .script
             } catch { if run == mine { phase = .failed(error.localizedDescription) } }
         }
     }
     func speak() {
         let say = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !say.isEmpty, !busy, NarrationPrefs.on, let key = Secrets.get(.voice) else { return }
+        guard !say.isEmpty, !busy, NarrationPrefs.on, let key = Secrets.get(speaker.key) else { return }
         run += 1; let mine = run
-        discardVoice()
+        play(nil); stash()
+        let name = VoiceFavorites.shared.find(voice, in: voices)?.name, from = draft
         phase = .speaking; progress = 0; step = "Making the voice…"
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot/narration"), voice = voice
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("koolShot/narration"), voice = voice, grok = speaker == .grok
         Task {
             do {
-                let made = try await Narrator.speak(say, voice: voice, key: key, kept: kept, cuts: cuts, duration: duration, into: folder, used: { [weak self] n in Usage.shared.add(credits: n); self?.credits += n }) { [weak self] p in if self?.run == mine { self?.progress = p } }
+                let made = try await Narrator.speak(say, voice: voice, key: key, kept: kept, cuts: cuts, duration: duration, into: folder, used: { [weak self] n in if grok { Usage.shared.add(characters: n); self?.spoken += n } else { Usage.shared.add(credits: n); self?.credits += n } }) { [weak self] p in if self?.run == mine { self?.progress = p } }
                 guard run == mine else { try? FileManager.default.removeItem(at: made.file); return }
-                self.made = made
-                await makeBacking(key: key, folder: folder) { self.run == mine }
+                files.insert(made.file)
+                let note = await makeBacking(key: Secrets.get(.voice), folder: folder) { self.run == mine }
+                if closed { discard() }
                 guard run == mine else { return }
-                phase = .heard
+                let who = VoiceService.of(voice).name, writer = drafts.count > 1 ? drafts.first { $0.id == from }.map { ", script " + $0.title.prefix { $0 != "." } + " by " + $0.company } : nil
+                let t = Take(title: "\(name ?? VoiceService.unlisted(voice)) (\(who))\(writer ?? "")", file: made.file, dropped: made.dropped, voice: voice, voiceName: voiceName, draft: from, sounds: together(made.file), note: note)
+                takes.append(t); take = t.id; phase = .heard
             } catch { if run == mine { phase = .failed(error.localizedDescription) } }
         }
     }
@@ -332,6 +415,7 @@ final class NarrationJob: ObservableObject {
 
 struct NarrationView: View {
     @ObservedObject var job: NarrationJob
+    @ObservedObject private var favorites = VoiceFavorites.shared
     @StateObject private var dictation = Dictation()
     static let height = 540.0
     var body: some View {
@@ -339,7 +423,7 @@ struct NarrationView: View {
             Text("Narrate this recording").font(.title3.weight(.semibold))
             switch job.phase {
             case .intent, .failed:
-                Text("Say what the video is for and who it's for. koolShot reads the screen through the recording and asks \(NarrationPrefs.provider == .other ? "the script service" : NarrationPrefs.provider.company) for a script to fit.").font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Say what the video is for and who it's for. koolShot reads the screen through the recording and asks \(job.who) for a script to fit.").font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TextEditor(text: $job.intent).font(.system(size: 13)).scrollContentBackground(.hidden).padding(.horizontal, 6).padding(.vertical, 9).frame(height: 118)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor))).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(dictation.listening ? Color.red.opacity(0.7) : Color.primary.opacity(0.15)))
                     .accessibilityLabel("What the video is for")
@@ -347,13 +431,14 @@ struct NarrationView: View {
                 if dictation.listening || !dictation.note.isEmpty {
                     Text(dictation.listening ? "Listening… talk, then click the button again to stop." : dictation.note).font(.caption).foregroundStyle(dictation.listening ? Color.red : Color.orange).fixedSize(horizontal: false, vertical: true)
                 }
+                writerRow
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("Suggest background music", isOn: $job.wantsMusic)
                     Toggle("Suggest sound effects", isOn: $job.wantsEffects)
                     Text("Both are optional, and each goes on its own sound row. You can change what's suggested before anything is made.").font(.caption).foregroundStyle(.secondary)
                 }.toggleStyle(.checkbox).font(.system(size: 13))
                 if case .failed(let why) = job.phase { Label(why, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-                Text("Sent to \(NarrationPrefs.provider == .other ? "the script service" : NarrationPrefs.provider.company): what you type here, the text on screen in this recording, and what you drew. Not the video or your sound.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Sent to \(job.who): what you type here, the text on screen in this recording, and what you drew. Not the video or your sound.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 HStack {
                     Button("Cancel") { job.discard(); job.onClose() }.keyboardShortcut(.cancelAction)
@@ -371,6 +456,9 @@ struct NarrationView: View {
                 HStack { Spacer(); Button("Stop") { job.stop() } }
             case .script:
                 Text("Check the script and change anything. Each line starts at the time beside it.").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                if job.drafts.count > 1 {
+                    Picker("Script", selection: Binding(get: { job.draft }, set: { job.show(draft: $0) })) { ForEach(job.drafts) { Text($0.title).tag(Optional($0.id)) } }.font(.system(size: 13)).frame(maxWidth: 400, alignment: .leading).help("Every script you've had written is kept here, with your changes, until you close this window.")
+                }
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach($job.lines) { $l in
@@ -398,32 +486,48 @@ struct NarrationView: View {
                 }
                 voiceRow
                 backingRow
-                Text("Make Voice sends this to ElevenLabs: about \(job.characters.formatted()) credits for the voice each time\(job.asksEffects ? ", \(job.effectCredits.formatted()) for the effects" : "")\(job.asksMusic ? ", and music, charged by its length" : ""). The video is \(Clip.stamp(job.length)) long.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(cost + " The video is \(Clip.stamp(job.length)) long.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 usedRow
                 HStack {
                     Button("Cancel") { job.discard(); job.onClose() }.keyboardShortcut(.cancelAction)
-                    Button("Write It Again") { job.play(nil); job.phase = .intent }
+                    Button("Write Another") { job.play(nil); job.phase = .intent }.help("Have it written again, by the same service or another. This script is kept.")
+                    if !job.takes.isEmpty { Button("Compare Takes") { job.play(nil); job.phase = .heard } }
                     Spacer()
                     Button("Make Voice") { job.speak() }.keyboardShortcut(.defaultAction).disabled(job.lines.isEmpty || job.voice.isEmpty)
                 }
             case .heard:
-                Text("Listen to it. Keep it, or choose another voice and make it again.").font(.system(size: 12.5)).foregroundStyle(.secondary)
-                Spacer()
+                Text(job.takes.count > 1 ? "Listen to each one and use the one you like best." : "Listen to it. Use it, or make another with a different voice or script and compare them.").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                if job.takes.count < 2 { Spacer() }
+                if job.takes.count > 1 {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(job.takes.enumerated()), id: \.element.id) { i, t in
+                                let mine = t.id == job.take, on = job.playing == t.file
+                                HStack(spacing: 10) {
+                                    Button { job.show(take: t.id); job.playAll() } label: { Image(systemName: on ? "stop.circle.fill" : "play.circle.fill").font(.system(size: 20)) }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help(on ? "Stop" : "Play this one").accessibilityLabel("\(on ? "Stop" : "Play") take \(i + 1)")
+                                    Button { job.show(take: t.id) } label: {
+                                        HStack { Text("\(i + 1). \(t.title)").font(.system(size: 13, weight: mine ? .semibold : .regular)).lineLimit(1).truncationMode(.middle); Spacer(); if mine { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) } }.contentShape(Rectangle())
+                                    }.buttonStyle(.plain).accessibilityAddTraits(mine ? .isSelected : [])
+                                }.padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 6).fill(mine ? Color.accentColor.opacity(0.14) : .clear))
+                            }
+                        }
+                    }.frame(maxHeight: 190)
+                }
                 VStack(spacing: 12) {
                     Button { job.playAll() } label: { Label(job.playing != nil && job.playing == job.made?.file ? "Stop" : job.sounds.count > 1 ? "Play It All Together" : "Play the Narration", systemImage: job.playing != nil && job.playing == job.made?.file ? "stop.fill" : "play.fill").padding(.horizontal, 8) }
                         .controlSize(.large)
-                    Text("Spoken by \(job.voiceName)\(job.sounds.count > 1 ? ", with " + job.sounds.dropFirst().map { $0.0.title.lowercased() }.joined(separator: " and ") : "").").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text("Spoken by \(job.made?.voiceName ?? job.voiceName)\(job.sounds.count > 1 ? ", with " + job.sounds.dropFirst().map { $0.0.title.lowercased() }.joined(separator: " and ") : "").").font(.system(size: 13)).foregroundStyle(.secondary)
                     if !job.backingNote.isEmpty { Text(job.backingNote).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
                     if job.sounds.count > 1 { Text("Each goes on its own sound row, where you can mute it, fade it or change how loud it is.").font(.caption).foregroundStyle(.secondary) }
                     if (job.made?.dropped ?? 0) > 0 { Text("\(job.made?.dropped ?? 0) line\((job.made?.dropped ?? 0) == 1 ? "" : "s") didn't fit before the next one and were left out.").font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth: .infinity)
                 Spacer()
-                Text("Making it again in another voice uses about \(job.characters.formatted()) more ElevenLabs credits. Music and effects are kept as they are unless you change them.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Another take uses about \(job.characters.formatted()) more ElevenLabs credits, or Grok characters. Music and effects are kept as they are unless you change them. Takes you don't use are thrown away.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 usedRow
                 HStack {
                     Button("Cancel") { job.discard(); job.onClose() }.keyboardShortcut(.cancelAction)
                     Spacer()
-                    Button("Try Another Voice") { job.play(nil); job.phase = .script }
+                    Button("Make Another") { job.play(nil); job.phase = .script }
                     Button("Use This Narration") { job.use() }.keyboardShortcut(.defaultAction)
                 }
             }
@@ -432,6 +536,17 @@ struct NarrationView: View {
         .onChange(of: job.phase) { if job.phase == .script { job.loadVoices() }; if job.phase == .heard { job.loadBalance() }; if job.phase != .intent { dictation.stop() } }
         .onDisappear { dictation.stop() }
         .onAppear { if job.phase == .script { job.loadVoices() } }
+    }
+    /// Who writes the script: any service with a key saved in Settings, and which of its models.
+    @ViewBuilder private var writerRow: some View {
+        HStack(spacing: 8) {
+            Picker("Written by", selection: $job.service) {
+                if !job.services.contains(job.service) { Text(job.service.title).tag(job.service) }
+                ForEach(job.services) { Text($0.title).tag($0) }
+            }.fixedSize()
+            Picker("Model", selection: $job.model) { ForEach(job.models, id: \.self) { Text($0).tag($0) } }.labelsHidden().fixedSize().accessibilityLabel("Model")
+            Spacer()
+        }.font(.system(size: 13)).help("Add keys for more services in Settings, under AI Narration.")
     }
     /// The music: described and made, or a file of the person's own. And whether there are effects.
     @ViewBuilder private var backingRow: some View {
@@ -455,19 +570,25 @@ struct NarrationView: View {
     @ViewBuilder private var usedRow: some View {
         if !job.usedText.isEmpty { Label("Used so far: " + job.usedText, systemImage: "gauge.with.dots.needle.33percent").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
     }
-    /// Which voice speaks it, with a sample to hear first. Samples are ElevenLabs' own recordings and cost nothing.
+    /// What Make Voice sends, to whom, and what it uses there.
+    private var cost: String {
+        let n = job.characters.formatted(), music = job.asksMusic ? "music, charged by its length" : nil
+        if job.speaker == .grok {
+            let extra = [job.asksEffects ? "effects, about \(job.effectCredits.formatted()) credits" : nil, music].compactMap { $0 }
+            return "Make Voice sends this to Grok: \(n) characters each time, which is what it charges by." + (extra.isEmpty ? "" : " ElevenLabs makes the " + extra.joined(separator: ", and the ") + ".")
+        }
+        return "Make Voice sends this to ElevenLabs: about \(n) credits for the voice each time\(job.asksEffects ? ", \(job.effectCredits.formatted()) for the effects" : "")\(music.map { ", and " + $0 } ?? "")."
+    }
+    /// Which voice speaks it, with a sample to hear first.
     @ViewBuilder private var voiceRow: some View {
         HStack(spacing: 8) {
             Text("Voice").font(.system(size: 13))
-            if job.voices.isEmpty {
+            if job.voices.isEmpty && favorites.list.isEmpty {
                 Text(job.voice.isEmpty ? "Choose a voice in Settings, under AI Narration." : "The voice from Settings").font(.system(size: 13)).foregroundStyle(.secondary)
             } else {
-                Picker("", selection: $job.voice) {
-                    if !job.voices.contains(where: { $0.id == job.voice }) { Text(job.voice.isEmpty ? "Choose a voice" : "The voice from Settings").tag(job.voice) }
-                    ForEach(job.voices) { Text($0.name).tag($0.id) }
-                }.labelsHidden().frame(maxWidth: 260).accessibilityLabel("Voice").onChange(of: job.voice) { job.play(nil) }
-                Button { job.play(job.sample) } label: { Label(job.playing != nil && job.playing == job.sample ? "Stop" : "Play Sample", systemImage: job.playing != nil && job.playing == job.sample ? "stop.fill" : "play.fill") }
-                    .disabled(job.sample == nil).help("Hear a short sample of this voice. Samples cost nothing.")
+                VoicePicker(voice: $job.voice, voices: job.voices, services: VoiceService.usable).frame(maxWidth: 290).onChange(of: job.voice) { job.play(nil) }
+                Button { job.playSample() } label: { Label(job.makingSample ? "Making…" : job.playing != nil && job.playing == job.sample ? "Stop" : "Play Sample", systemImage: job.playing != nil && job.playing == job.sample ? "stop.fill" : "play.fill") }
+                    .disabled(job.sample == nil || job.makingSample).help(job.speaker == .grok ? "Hear a short sample of this voice. The first time, Grok makes it and charges for about 60 characters. After that it's free." : "Hear a short sample of this voice. Samples cost nothing.")
             }
             Spacer()
         }
