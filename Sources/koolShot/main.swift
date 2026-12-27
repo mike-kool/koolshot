@@ -309,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc func showPrivacy(_ s: Any?) { NSWorkspace.shared.open(Store.privacy) }
-    @objc func copyAppLink(_ sender: Any?) { Updates.copyLink() }
+    @objc func copyAppLink(_ sender: Any?) { Updates.copyLink(); Toast.show("Link copied to clipboard") }
     /// Opens the website's donate section. It's only ever in the menu: koolShot never asks.
     @objc func showDonate(_ sender: Any?) { NSWorkspace.shared.open(Updates.donate) }
     @objc private func pickDelay(_ i: NSMenuItem) { Countdown.delay = i.tag }
@@ -494,6 +494,7 @@ MainActor.assumeIsolated {
         }
         app.run()
     }
+    if CommandLine.arguments.contains("--pagetest") { app.setActivationPolicy(.prohibited); Task { await CaptureController.pageTest(); exit(0) }; app.run() }
     if CommandLine.arguments.contains("--mictest") { app.setActivationPolicy(.prohibited); exit(MicTest.run()) }
     if CommandLine.arguments.contains("--sandboxtest") { app.setActivationPolicy(.prohibited); exit(SelfTest.sandbox()) }
     if let i = CommandLine.arguments.firstIndex(of: "--selftest"), CommandLine.arguments.count > i + 1 {

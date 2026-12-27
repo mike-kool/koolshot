@@ -119,7 +119,7 @@ struct EditorToolbar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
-                // Pictures have a bigger Copy button beside Save.
+                // Pictures have a big Copy button beside Save, in the bar at the bottom.
                 if model.clip != nil { Button { model.onCopy() } label: { icon("doc.on.doc") }.help("Copy this frame with markup (⌘C)").accessibilityLabel("Copy this frame") }
                 Button { model.onPin() } label: { icon("pin") }.help("Pin on top of other windows").accessibilityLabel("Pin")
                 if model.clip == nil { DragOut(model: model).frame(width: 30, height: 28) }
@@ -209,7 +209,8 @@ struct EditorToolbar: View {
                 Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!model.canUndo).help("Undo (⌘Z)")
                 Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!model.canRedo).help("Redo (⇧⌘Z)")
                 Spacer(minLength: 8)
-                Text(model.status == "Copied" ? "" : model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                // A picture's messages are in the bar at the bottom.
+                Text(model.clip == nil ? "" : model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 // A video has its own, bigger Save button by the timeline.
                 Button { model.onSaveProject() } label: { icon("square.and.arrow.down.on.square") }
                     .help("Save as a project, to keep editing later (⌥⌘S)").accessibilityLabel("Save project")
@@ -220,13 +221,9 @@ struct EditorToolbar: View {
                 Button { model.showsLayers.toggle() } label: { icon("square.3.layers.3d", on: model.showsLayers) }
                     .help(model.showsLayers ? "Hide the layers list" : "Show the layers list: every mark, to reorder, hide or lock").accessibilityLabel("Layers")
                 Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { icon("gearshape") }.help("Settings (⌘,)").accessibilityLabel("Settings")
-                Button { model.onShare() } label: { icon("square.and.arrow.up") }
-                    .help(model.clip == nil ? "Share with Messages, Mail, AirDrop and more" : "Save this video and share it with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
-                if model.clip == nil {
-                    Button { model.onCopy() } label: {
-                        Label(model.status == "Copied" ? "Copied" : "Copy", systemImage: model.status == "Copied" ? "checkmark" : "doc.on.doc").frame(minWidth: 68)
-                    }.buttonStyle(.bordered).help("Copy to the clipboard, with any markup, to paste anywhere (⌘C)")
-                    Button("Save") { model.onSave() }.buttonStyle(.borderedProminent).tint(theme.accent).help("Save with markup (⌘S)")
+                if model.clip != nil {
+                    Button { model.onShare() } label: { icon("square.and.arrow.up") }
+                        .help("Save this video and share it with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
                 }
             }.frame(height: 39)
         }
@@ -271,6 +268,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let t = ToolbarPrefs.shared.theme
         window?.appearance = t.dark.map { NSAppearance(named: $0 ? .darkAqua : .aqua) } ?? nil
         scroll.backgroundColor = t.canvas ?? .underPageBackgroundColor
+        timeline?.refresh()
     }
     let model: EditorModel
     let canvas: CanvasView
@@ -295,7 +293,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         model = EditorModel(image: image, scale: scale)
         model.clip = clip
         timeline = clip.map { [model] in TimelineView(model: model, clip: $0) }
-        let strip = clip.map(TimelineView.height) ?? 0
+        let strip = clip.map(TimelineView.height) ?? BottomBar.height
         canvas = CanvasView(model: model)
         let room = (screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
         let want = CGSize(width: canvas.frame.width + 48, height: canvas.frame.height + 48 + EditorToolbar.height + strip)
@@ -317,10 +315,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         scroll.allowsMagnification = true; scroll.minMagnification = 0.1; scroll.maxMagnification = 8
         applyTheme()
         themeWatch = ToolbarPrefs.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.applyTheme() } }
+        let bottom: NSView = timeline ?? NSHostingView(rootView: BottomBar(model: model))
         let side = NSHostingView(rootView: LayersPanel(model: model))
         side.clipsToBounds = true
         layers = side
-        for v in [bar, scroll, side, timeline].compactMap({ $0 }) as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v) }
+        for v in [bar, scroll, side, bottom] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v) }
         let wide = side.widthAnchor.constraint(equalToConstant: model.showsLayers ? LayersPanel.width : 0)
         layersWidth = wide; side.isHidden = !model.showsLayers
         NSLayoutConstraint.activate([
@@ -329,10 +328,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: side.leadingAnchor), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -strip),
             wide, side.trailingAnchor.constraint(equalTo: root.trailingAnchor), side.topAnchor.constraint(equalTo: bar.bottomAnchor), side.bottomAnchor.constraint(equalTo: scroll.bottomAnchor)])
-        if let timeline {
-            NSLayoutConstraint.activate([timeline.leadingAnchor.constraint(equalTo: root.leadingAnchor), timeline.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                                         timeline.bottomAnchor.constraint(equalTo: root.bottomAnchor), timeline.heightAnchor.constraint(equalToConstant: strip)])
-        }
+        NSLayoutConstraint.activate([bottom.leadingAnchor.constraint(equalTo: root.leadingAnchor), bottom.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                                     bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor), bottom.heightAnchor.constraint(equalToConstant: strip)])
         w.contentView = root
         w.setContentSize(size)
         root.layoutSubtreeIfNeeded()
@@ -345,6 +342,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             if Prefs.closeAfterCopying, model.clip == nil { DispatchQueue.main.async { [weak self] in if let self, !model.dirty { window?.close() } } }
         }
         model.onSave = { [weak self] in self?.saveImage(nil) }
+        model.onCancel = { [weak self] in self?.cancel() }
         model.onSaveProject = { [weak self] in self?.saveProject(nil) }
         model.onPin = { [weak self] in self?.pin() }
         model.onShare = { [weak self] in self?.share() }
@@ -405,8 +403,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     func share() {
         if model.clip != nil { shareVideo(from: nil); return }
         guard let url = shareFile(), let v = window?.contentView else { model.status = "Couldn't share the picture"; return }
-        // The menu opens under the right end of the toolbar, where the button is.
-        NSSharingServicePicker(items: [url]).show(relativeTo: CGRect(x: v.bounds.maxX - 200, y: v.bounds.maxY - EditorToolbar.height, width: 30, height: 30), of: v, preferredEdge: .minY)
+        // The menu opens above the Share button, in the bar at the bottom.
+        NSSharingServicePicker(items: [url]).show(relativeTo: BottomBar.shareBox(in: v.bounds), of: v, preferredEdge: .maxY)
     }
     /// Opens the Mac's share menu for a saved video. Tests put their own here.
     var showShareMenu: (URL, NSView, CGRect) -> Void = { url, view, box in
@@ -431,6 +429,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
     }
 
+    /// Where the picture is on the screen, between the tools and the buttons.
+    var pictureArea: CGRect? { window.map { $0.convertToScreen(scroll.convert(scroll.bounds, to: nil)) } }
     @objc func zoomToFit(_ sender: Any?) {
         let room = scroll.frame.size, doc = canvas.frame.size
         guard doc.width > 0, doc.height > 0 else { return }
@@ -447,7 +447,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         pb.clearContents()
         guard pb.setData(png, forType: .png) else { model.status = "Couldn't copy the image"; return false }
         model.rememberMarks()
-        if model.clip == nil { model.exported("Copied") } else { model.status = "This frame copied" }
+        if model.clip == nil { model.exported("Copied") } else { model.status = "" }
+        Toast.show(model.clip == nil ? "Copied to clipboard" : "Frame copied to clipboard", over: window)
         return true
     }
 
@@ -455,12 +456,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         canvas.commitText()
         guard let image = model.renderer.export(model.visibleMarks, crop: model.state.crop) else { return }
         model.status = "Reading text…"
-        Task { [model] in
+        Task { [model, weak self] in
             let text = try? await Task.detached { try recognizeText(in: image) }.value
             guard let text, !text.isEmpty else { model.status = "No text found"; return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
-            model.status = "Text copied"
+            model.status = ""
+            Toast.show("Text copied to clipboard", over: self?.window)
         }
     }
 
@@ -679,6 +681,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool { true }
 
+    /// Closes without saving. A screenshot goes at once, since it stays under Recent Captures with its marks.
+    /// Anything that would be lost for good, such as a recording, asks first.
+    func cancel() {
+        guard let window, window.attachedSheet == nil else { return }
+        canvas.commitText()
+        let kept = model.clip == nil && project == nil && recent.map { FileManager.default.fileExists(atPath: $0.path) } == true
+        if kept || windowShouldClose(window) { window.close() }
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         canvas.commitText()
         guard !saving else { NSSound.beep(); model.status = "Still saving. Close it when that's done."; return false }
@@ -689,7 +699,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         a.messageText = "Close without saving this \(inProject ? "project" : video ? "recording" : "screenshot")?"
         a.informativeText = inProject || video ? "It hasn't been saved since your last change." : "It hasn't been saved or copied since your last change."
         a.addButton(withTitle: "Save and Close")
-        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
         a.addButton(withTitle: "Discard").hasDestructiveAction = true
         a.beginSheetModal(for: sender) { [weak self] r in
             if r == .alertFirstButtonReturn, inProject {

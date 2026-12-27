@@ -161,7 +161,7 @@ final class EditorModel: ObservableObject {
     private var dirtyBefore = false
     private var past: [State] = [], future: [State] = []
     var onCopy: () -> Void = {}, onSave: () -> Void = {}, onReadText: () -> Void = {}, onSaveProject: () -> Void = {}
-    var onShare: () -> Void = {}, onRedact: () -> Void = {}, onNarrate: () -> Void = {}
+    var onShare: () -> Void = {}, onCancel: () -> Void = {}, onRedact: () -> Void = {}, onNarrate: () -> Void = {}
     var onPin: () -> Void = {}, onAddCapture: () -> Void = {}, onPasteImage: () -> Void = {}, onZoom: (CGFloat?) -> Void = { _ in }
 
     init(image: CGImage, scale: CGFloat) {

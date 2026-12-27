@@ -412,7 +412,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
         guard let hex = model.readout.color?.hex else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(hex, forType: .string)
-        model.status = "\(hex) copied"
+        Toast.show("\(hex) copied to clipboard", over: window)
     }
 
     /// Marks copied here come back as marks; anything else is a picture.

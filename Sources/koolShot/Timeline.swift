@@ -15,6 +15,7 @@ final class TimelineView: NSView {
     private let save = NSButton(title: "", target: nil, action: nil), full = NSButton(title: "Show Full Length", target: nil, action: nil), reveal = NSButton(title: "Show in Finder", target: nil, action: nil)
     /// For the saved file: hand it to another app, put it on the clipboard, or drag it out.
     let cutButton = NSButton(title: "Cut Out", target: nil, action: nil)
+    let cancel = NSButton(title: "Cancel", target: nil, action: nil)
     let share = NSButton(title: "Share…", target: nil, action: nil), copyFile = NSButton(title: "Copy Video", target: nil, action: nil), dragFile = FileDragView()
     private let info = NSTextField(labelWithString: "")
     private var drag = Drag.none, moved = false
@@ -40,11 +41,12 @@ final class TimelineView: NSView {
         label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium); label.textColor = .secondaryLabelColor
         info.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         info.lineBreakMode = .byTruncatingMiddle
-        for (b, a) in [(full, #selector(showFull)), (reveal, #selector(showFile)), (share, #selector(shareVideo)), (copyFile, #selector(copySaved))] { b.bezelStyle = .rounded; b.target = self; b.action = a }
+        for (b, a) in [(cancel, #selector(cancelVideo)), (full, #selector(showFull)), (reveal, #selector(showFile)), (share, #selector(shareVideo)), (copyFile, #selector(copySaved))] { b.bezelStyle = .rounded; b.target = self; b.action = a }
         share.toolTip = "Save this video and share it with Messages, Mail, AirDrop and more"
         copyFile.toolTip = "Copy the saved video, to paste into Slack, Teams, a chat or a folder"
         dragFile.toolTip = "Drag this to drop the saved video into another app"
-        [share, copyFile, dragFile].forEach(addSubview)
+        cancel.toolTip = "Close without saving (⌘W)"
+        [cancel, share, copyFile, dragFile].forEach(addSubview)
         cutButton.bezelStyle = .rounded; cutButton.controlSize = .small; cutButton.target = self; cutButton.action = #selector(cutHere)
         cutButton.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: nil); cutButton.imagePosition = .imageLeading
         cutButton.toolTip = "Cut a part out of the video around the playhead. Drag the ends of the striped part to change it; click its ✕ to bring it back."
@@ -71,7 +73,7 @@ final class TimelineView: NSView {
         cutButton.frame = CGRect(x: bounds.width - 110, y: 9, width: 100, height: 24)
         save.frame = CGRect(x: bounds.width - 212, y: foot + 6, width: 200, height: 36)
         var right = save.frame.minX - 12
-        for (b, w) in [(share, 84.0), (copyFile, 104), (reveal, 124), (full, 134)] where !b.isHidden { b.frame = CGRect(x: right - w, y: foot + 10, width: w, height: 28); right -= w + 6 }
+        for (b, w) in [(cancel, 84.0), (share, 84), (copyFile, 104), (reveal, 124), (full, 134)] where !b.isHidden { b.frame = CGRect(x: right - w, y: foot + 10, width: w, height: 28); right -= w + 6 }
         if !dragFile.isHidden { dragFile.frame = CGRect(x: right - 30, y: foot + 10, width: 30, height: 28); right -= 36 }
         info.frame = CGRect(x: 14, y: foot + 15, width: max(60, right - 22), height: 18)
         for (i, r) in rows.enumerated() { r.place(lane(i), width: bounds.width) }
@@ -104,7 +106,8 @@ final class TimelineView: NSView {
         pb.clearContents()
         // The Mac can accept the copy and still put nothing there, so look.
         let ok = pb.writeObjects([u as NSURL]) && pb.types?.contains(.fileURL) == true
-        model.status = ok ? "Video copied. Paste it into a chat or a folder." : "Couldn't copy the video. Drag it from Finder instead."
+        model.status = ok ? "" : "Couldn't copy the video. Drag it from Finder instead."
+        if ok { Toast.show("Video copied to clipboard", over: window) }
     }
     @objc func cutHere() {
         beforeMove(); clip.pause()
@@ -119,6 +122,7 @@ final class TimelineView: NSView {
         }
     }
     @objc private func showFile() { if let savedFile { NSWorkspace.shared.activateFileViewerSelecting([savedFile]) } }
+    @objc private func cancelVideo() { model.onCancel() }
     @objc private func saveVideo() { model.onSave() }
 
     func refresh() {
@@ -126,14 +130,14 @@ final class TimelineView: NSView {
         if model.kept.lowerBound < shown.lowerBound - 0.001 || model.kept.upperBound > shown.upperBound + 0.001 { shown = 0...clip.duration }
         let saved = savedFile != nil && savedRevision == model.revision && progress == nil
         full.isHidden = !isCollapsed; reveal.isHidden = !saved
-        share.isEnabled = progress == nil
+        share.isEnabled = progress == nil; cancel.isEnabled = progress == nil
         for v in [copyFile, dragFile] as [NSView] { v.isHidden = !saved }
         dragFile.file = saved ? savedFile : nil
         needsLayout = true
         info.stringValue = message
         info.textColor = saved ? .systemGreen : model.kept.contains(clip.time) && isTrimmed ? .labelColor : .secondaryLabelColor
-        save.attributedTitle = NSAttributedString(string: saveTitle, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white])
-        save.layer?.backgroundColor = (progress == nil ? NSColor.systemBlue : .systemGray).cgColor
+        save.attributedTitle = NSAttributedString(string: saveTitle, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: progress == nil ? ToolbarPrefs.shared.theme.onAccent : .white])
+        save.layer?.backgroundColor = (progress == nil ? NSColor(ToolbarPrefs.shared.theme.accent) : .systemGray).cgColor
         save.isEnabled = progress == nil
         clip.hear(model.state.sounds, kept: model.kept)
         clip.skips = model.cuts

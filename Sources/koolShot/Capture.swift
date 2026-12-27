@@ -7,7 +7,13 @@ struct Shot { let image: CGImage; let scale: CGFloat; let screen: NSScreen? }
 struct FrozenDisplay { let id: CGDirectDisplayID; let image: CGImage; let scale: CGFloat; let screen: NSScreen }
 
 /// A window on screen, in global coordinates with y going down. Front to back.
-struct WindowInfo { let id: CGWindowID; let frame: CGRect }
+struct WindowInfo {
+    let id: CGWindowID, frame: CGRect
+    /// For a browser: the least height its bars can have, and where its page is once that's been found.
+    var least: CGFloat?, page: CGRect?
+    init(id: CGWindowID, frame: CGRect, least: CGFloat? = nil, page: CGRect? = nil) { self.id = id; self.frame = frame; self.least = least; self.page = page }
+    func moved(_ dx: CGFloat, _ dy: CGFloat) -> WindowInfo { WindowInfo(id: id, frame: frame.offsetBy(dx: dx, dy: dy), least: least, page: page?.offsetBy(dx: dx, dy: dy)) }
+}
 
 /// The area captured or recorded last, in points from the top left of its screen. Kept between launches.
 struct LastArea: Codable, Equatable {
@@ -21,7 +27,8 @@ struct LastArea: Codable, Equatable {
     @MainActor var place: NSScreen? { NSScreen.screens.first { $0.displayID == display && $0.frame.size == screen } }
 }
 
-enum Selection { case area(CGRect), window(WindowInfo) }
+/// An area, a whole window, or only the page inside a browser's window.
+enum Selection { case area(CGRect), window(WindowInfo), page(WindowInfo) }
 
 extension NSScreen {
     var displayID: CGDirectDisplayID {
@@ -61,6 +68,7 @@ final class CaptureController {
     func start(_ action: CaptureAction) {
         guard !busy else { Trace.log("hotkey ignored: a capture is already running"); return }
         Trace.begin(action.title)
+        Toast.hide()
         guard CGPreflightScreenCaptureAccess() else { onCancel(); askForPermission(); return }
         if action == .again, let last = LastArea.saved, last.place != nil { captureAgain(last); return }
         if action != .screen { selectArea(recording: action == .record); return }
@@ -133,7 +141,14 @@ final class CaptureController {
                 AreaPointer.now().set()
             }
         }
-        if recording { return } // the live screen stays in view
+        if recording { // the live screen stays in view
+            guard windows.contains(where: { $0.least != nil }), fakeScreens == nil else { return }
+            Task {
+                guard let c = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
+                await findPages(windows, in: c, session: mine)
+            }
+            return
+        }
         let own = Set(overlays.compactMap { CGWindowID(exactly: $0.windowNumber) })
         let ready: (FrozenDisplay) -> Void = { [weak self] d in
             guard let self, self.session == mine, self.busy else { return }
@@ -156,7 +171,25 @@ final class CaptureController {
                 content = c
                 try await freeze(c, only: nil, without: own, each: ready)
                 if session == mine, busy, waiting != nil { throw CocoaError(.featureUnsupported) }
+                await findPages(windows, in: c, session: mine)
             } catch { if session == mine, busy { fail(error) } }
+        }
+    }
+
+    /// Looks for the page in each browser window, front to back, and tells the selection screens as each one is found.
+    private func findPages(_ windows: [WindowInfo], in content: SCShareableContent, session mine: Int) async {
+        for w in windows.filter({ $0.least != nil }).prefix(8) {
+            guard session == mine, busy, !overlays.isEmpty else { return }
+            guard let sc = content.windows.first(where: { $0.windowID == w.id }), let least = w.least else { continue }
+            let filter = SCContentFilter(desktopIndependentWindow: sc)
+            guard let img = try? await Self.grab(filter) else { continue }
+            let scale = CGFloat(filter.pointPixelScale)
+            guard let top = await Task.detached(operation: { BrowserPage.top(of: img, scale: scale, least: least) }).value else { Trace.log("no page found in a browser window"); continue }
+            guard session == mine else { return }
+            let down = CGFloat(top) / scale
+            let page = CGRect(x: w.frame.minX, y: w.frame.minY + down, width: w.frame.width, height: w.frame.height - down)
+            Trace.log("page found in a browser window")
+            overlays.forEach { $0.found(page: page, in: w.id) }
         }
     }
 
@@ -179,6 +212,7 @@ final class CaptureController {
         switch sel {
         case .area?: Trace.log("area selected")
         case .window?: Trace.log("window clicked")
+        case .page?: Trace.log("page clicked")
         case nil: Trace.log("cancelled")
         }
         follower?.invalidate()
@@ -194,12 +228,17 @@ final class CaptureController {
         var spot: CGRect?
         if let screen {
             let whole = CGRect(origin: .zero, size: screen.frame.size), o = CGDisplayBounds(id).origin
-            let r = switch sel { case .area(let r): r.intersection(whole); case .window(let w): w.frame.offsetBy(dx: -o.x, dy: -o.y).intersection(whole) }
+            let r = switch sel {
+            case .area(let r): r.intersection(whole)
+            case .window(let w): w.frame.offsetBy(dx: -o.x, dy: -o.y).intersection(whole)
+            case .page(let w): (w.page ?? w.frame).offsetBy(dx: -o.x, dy: -o.y).intersection(whole)
+            }
             if !r.isEmpty { spot = r; LastArea.saved = LastArea(rect: r, display: id, screen: whole.size) }
         }
         if recording {
             finish()
-            if let screen, let spot { onRecord(spot, screen) } else { onCancel() }
+            // A recording starts on a whole point, just inside the page when that begins halfway through one.
+            if let screen, var spot { if case .page = sel { let y = spot.minY.rounded(.up); spot = CGRect(x: spot.minX, y: y, width: spot.width, height: spot.maxY - y) }; onRecord(spot, screen) } else { onCancel() }
             return
         }
         if let d = frozen[id] { deliver(d, sel) } else { waiting = (id, sel) }
@@ -216,7 +255,7 @@ final class CaptureController {
     private func freeze(_ content: SCShareableContent, only: CGDirectDisplayID?, without own: Set<CGWindowID> = [],
                         each: (FrozenDisplay) -> Void) async throws {
         var any = false
-        let hidden = content.windows.filter { own.contains($0.windowID) }
+        let hidden = content.windows.filter { own.contains($0.windowID) || $0.windowID == Toast.windowID }
         // The screen being pointed at first; it's the one about to be used.
         let mouse = NSEvent.mouseLocation, here = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.displayID
         for d in content.displays.sorted(by: { $0.displayID == here && $1.displayID != here }) where only == nil || d.displayID == only {
@@ -238,6 +277,18 @@ final class CaptureController {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: c)
     }
 
+    #if !STORE || CHECKS
+    /// Looks at the browser windows open now and prints where each page begins. For checking against real browsers; keeps no pictures.
+    static func pageTest() async {
+        guard let c = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { print("no screen access"); return }
+        for w in windowsOnScreen() where w.least != nil {
+            guard let sc = c.windows.first(where: { $0.windowID == w.id }), let img = try? await grab(SCContentFilter(desktopIndependentWindow: sc)) else { continue }
+            let scale = CGFloat(img.width) / w.frame.width
+            print(w.id, sc.owningApplication?.bundleIdentifier ?? "", Int(w.frame.width), Int(w.frame.height), BrowserPage.top(of: img, scale: scale, least: w.least!).map { "page at \(CGFloat($0) / scale)" } ?? "no page")
+        }
+    }
+    #endif
+
     private static func windowsOnScreen() -> [WindowInfo] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { w in
@@ -245,7 +296,8 @@ final class CaptureController {
                   let id = w[kCGWindowNumber as String] as? CGWindowID,
                   let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b as CFDictionary),
                   r.width > 40, r.height > 40 else { return nil }
-            return WindowInfo(id: id, frame: r)
+            let app = (w[kCGWindowOwnerPID as String] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0) }
+            return WindowInfo(id: id, frame: r, least: BrowserPage.least(app?.bundleIdentifier))
         }
     }
 
@@ -254,14 +306,17 @@ final class CaptureController {
         finish()
         switch sel {
         case .area(let r): deliver(d, r)
-        case .window(let w):
+        case .window(let w), .page(let w):
             let o = CGDisplayBounds(d.id).origin
-            let local = w.frame.offsetBy(dx: -o.x, dy: -o.y)
+            var part: CGRect?
+            if case .page = sel { part = w.page }
+            let local = (part ?? w.frame).offsetBy(dx: -o.x, dy: -o.y)
             guard let sc = windowList.first(where: { $0.windowID == w.id }) else { deliver(d, local); return }
             Task {
                 // On its own, the window comes out whole even when something covers it.
                 let filter = SCContentFilter(desktopIndependentWindow: sc)
-                if let img = try? await Self.grab(filter) {
+                let whole = try? await Self.grab(filter), scale = CGFloat(filter.pointPixelScale)
+                if let whole, let img = part.map({ Self.crop(whole, points: $0.offsetBy(dx: -w.frame.minX, dy: -w.frame.minY), scale: scale) }) ?? whole {
                     onShot(Shot(image: img, scale: CGFloat(filter.pointPixelScale), screen: d.screen))
                 } else { deliver(d, local) }
             }
@@ -309,14 +364,22 @@ final class CaptureController {
 final class OverlayPanel: NSPanel {
     let displayID: CGDirectDisplayID
     let overlay: OverlayView
+    private let origin: CGPoint
+    /// `page` is in global coordinates.
+    func found(page: CGRect, in id: CGWindowID) { overlay.found(page: page.offsetBy(dx: -origin.x, dy: -origin.y), in: id) }
 
     init(screen: NSScreen, windows: [WindowInfo], recording: Bool = false, done: @escaping (Selection?) -> Void) {
         displayID = screen.displayID
         let origin = CGDisplayBounds(displayID).origin
-        let local = windows.map { WindowInfo(id: $0.id, frame: $0.frame.offsetBy(dx: -origin.x, dy: -origin.y)) }
+        self.origin = origin
+        let local = windows.map { $0.moved(-origin.x, -origin.y) }
         overlay = OverlayView(size: screen.frame.size, scale: screen.backingScaleFactor, windows: local, recording: recording) { sel in
             // Hand windows back in global coordinates.
-            if case .window(let w) = sel { done(windows.first { $0.id == w.id }.map { .window($0) }) } else { done(sel) }
+            switch sel {
+            case .window(let w)?: done(.window(w.moved(origin.x, origin.y)))
+            case .page(let w)?: done(.page(w.moved(origin.x, origin.y)))
+            default: done(sel)
+            }
         }
         super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         // Above everything, including other apps' full-screen overlays.
@@ -344,14 +407,16 @@ final class OverlayView: NSView {
     /// Everything here is a plain layer that the graphics chip puts together. Painting a whole big screen for each
     /// step of a drag took longer than one frame.
     private let outline = AreaOutline()
-    private let picture = Pane(), clear = Pane(), edge = Pane(), shades = (0..<4).map { _ in Pane() }
+    private let picture = Pane(), clear = Pane(), shades = (0..<4).map { _ in Pane() }
     private let hint = Chip(size: 15, pad: CGSize(width: 16, height: 9), corner: 9), measure = Chip(size: 12, pad: CGSize(width: 6, height: 3), corner: 4)
     /// False until the screen has been photographed; the live screen shows through until then.
     private var frozen = false
     private var scale: CGFloat
-    private let windows: [WindowInfo]
+    private var windows: [WindowInfo]
     private let done: (Selection?) -> Void
     private var start: CGPoint?
+    /// The choice the button went down on, if any.
+    private var pressed: Int?
     private let handles = AreaEdit.grips(shaped: false).map { _ in Pane() }, go = Chip(size: 13, pad: CGSize(width: 12, height: 7), corner: 8)
     /// True once an area has been drawn and is waiting to be adjusted or used.
     private(set) var adjusting = false
@@ -370,7 +435,27 @@ final class OverlayView: NSView {
     var isPressed: Bool { start != nil || held != nil }
     /// Chooses the same area as last time. Nil when there isn't one.
     var onLast: (() -> Void)? { didSet { refresh() } }
-    private var hover: WindowInfo?
+    /// The window under the pointer, by number, since its page may be found a moment later.
+    private var over: CGWindowID?
+    private var hover: WindowInfo? { over.flatMap { id in windows.first { $0.id == id } } }
+    /// Whether only the page of a browser window is wanted. The whole window comes first; Tab changes it.
+    private(set) var pageOnly = false
+    private let choices = [Chip(size: 13, pad: CGSize(width: 12, height: 7), corner: 8), Chip(size: 13, pad: CGSize(width: 12, height: 7), corner: 8)]
+    /// The part of the window under the pointer that a click would take.
+    var offered: CGRect? { hover.map { (pageOnly ? $0.page : nil) ?? $0.frame }?.intersection(bounds) }
+    func found(page: CGRect, in id: CGWindowID) {
+        guard let i = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[i].page = page
+        refresh()
+    }
+    /// Which of the two choices is at `p`: 0 the whole window, 1 the page.
+    func choice(at p: CGPoint) -> Int? { choices.firstIndex { !$0.isHidden && $0.frame.contains(p) } }
+    /// Where the choices are, for checking.
+    var choiceFrames: [CGRect] { choices.filter { !$0.isHidden }.map(\.frame) }
+    private func choose(page: Bool) {
+        for w in NSApp.windows { if let o = (w as? OverlayPanel)?.overlay, o !== self { o.pageOnly = page; o.refresh() } }
+        pageOnly = page; refresh()
+    }
     private var ticksDown = 0, ticksUp = 0
     private var firstDown = CGPoint.zero
 
@@ -397,7 +482,8 @@ final class OverlayView: NSView {
         }
         go.fill = .controlAccentColor
         go.text = "Capture  ⏎"
-        ([picture, clear] + shades + [edge, outline] + handles + [hint, measure, go]).forEach(addSubview)
+        choices[0].text = "Whole window"; choices[1].text = "Page only"
+        ([picture, clear] + shades + [outline] + handles + [hint, measure, go] + choices).forEach(addSubview)
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -421,7 +507,7 @@ final class OverlayView: NSView {
 
     /// Moves the pieces to match what's selected.
     func refresh() {
-        let bright = area ?? (shape == nil ? hover?.frame.intersection(bounds) : placed)
+        let bright = area ?? (shape == nil ? offered : placed)
         let b = bright ?? .zero, full = bounds
         let dark = NSColor.black.withAlphaComponent(dimming).cgColor
         if shades[0].layer?.backgroundColor != dark { shades.forEach { $0.layer?.backgroundColor = dark } }
@@ -446,18 +532,27 @@ final class OverlayView: NSView {
             // Kept off the area when that is near the top.
             hint.setFrameOrigin(CGPoint(x: (full.midX - hint.frame.width / 2).rounded(), y: b.minY < 110 && b.maxY < full.maxY - 120 ? full.maxY - 100 : 60))
         } else if area == nil {
+            let what = pageOnly && hover?.page != nil ? "page" : "window"
             let how = shape != nil ? "Click to \(recording ? "choose" : "capture") this box, or drag to choose how much fits in it."
-                : recording ? "Drag over what you want to record, or click a window.  Return records the whole screen." : "Drag over an area, or click a window."
-            hint.text = "\(how)     Size: \(SavedSizes.shared.current.title)   ← → to change\(onLast == nil ? "" : "     R: same area again")"
+                : recording ? "\(hover == nil ? "Drag over what you want to record, or click a window." : "Click to record this \(what), or drag over an area.")  Return records the whole screen."
+                : hover == nil ? "Drag over an area, or click a window." : "Click to capture this \(what), or drag over an area."
+            let browser = shape == nil && hover?.page != nil ? "     Tab: \(pageOnly ? "whole window" : "page only")" : ""
+            hint.text = "\(how)\(browser)     Size: \(SavedSizes.shared.current.title)   ← → to change\(onLast == nil ? "" : "     R: same area again")"
             hint.setFrameOrigin(CGPoint(x: (full.midX - hint.frame.width / 2).rounded(), y: 60))
         }
-        edge.isHidden = bright == nil; outline.isHidden = bright == nil
-        measure.isHidden = bright == nil || (area == nil && shape == nil)
+        outline.isHidden = bright == nil
+        measure.isHidden = bright == nil
+        // Over a browser, the whole window or only its page. Kept in the same place, so nothing jumps when it's changed.
+        let page = area == nil && start == nil && shape == nil ? hover?.page?.intersection(bounds) : nil
+        for (i, c) in choices.enumerated() { c.isHidden = page == nil || (page?.height ?? 0) < 80; c.fill = (i == 1) == pageOnly ? .controlAccentColor : .black.withAlphaComponent(0.8) }
+        if let page, !choices[0].isHidden {
+            let w = choices[0].frame.width + 6 + choices[1].frame.width, x = min(max(page.midX - w / 2, 4), full.maxX - w - 4).rounded()
+            // Clear of the line of help near the top of the screen.
+            let y = max(page.minY + 18, 104).rounded()
+            choices[0].setFrameOrigin(CGPoint(x: x, y: y)); choices[1].setFrameOrigin(CGPoint(x: x + choices[0].frame.width + 6, y: y))
+        }
         guard bright != nil else { return }
-        let window = area == nil && shape == nil
-        // A window under the pointer gets a plain line; a chosen area gets the moving dashes.
-        outline.isHidden = window; edge.isHidden = !window
-        if window { edge.frame = b.insetBy(dx: -3, dy: -3); edge.layer?.borderWidth = 3; edge.layer?.borderColor = NSColor.controlAccentColor.cgColor } else { outline.show(AreaOutline.box(around: b, in: full)) }
+        outline.show(AreaOutline.box(around: b, in: full))
         guard !measure.isHidden else { return }
         let px = CGSize(width: b.width * scale, height: b.height * scale), out = SavedSizes.shared.current.pixels(for: px)
         measure.text = "\(Int(out.width)) × \(Int(out.height))\(out.width > px.width + 4 ? "  enlarged, may look soft" : "")"
@@ -472,16 +567,17 @@ final class OverlayView: NSView {
 
     private func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
     override func mouseEntered(with event: NSEvent) { window?.makeKey() }
-    override func mouseExited(with event: NSEvent) { hover = nil; pointer = nil; refresh() }
+    override func mouseExited(with event: NSEvent) { over = nil; pointer = nil; refresh() }
     override func mouseMoved(with event: NSEvent) {
-        let p = point(event)
-        point(at: p)
-        let w = windows.first { $0.frame.contains(p) }
-        if w?.id != hover?.id { hover = w; refresh() }
+        point(at: point(event))
     }
     private func point(at p: CGPoint) {
         if adjusting { cursor(at: p).set() }
-        if p != pointer { pointer = p; if shape != nil { refresh() } }
+        // Even before the pointer moves, the window under it is picked out.
+        let w = windows.first { $0.frame.contains(p) }?.id, other = w != over
+        over = w
+        if other || (p != pointer && shape != nil) { pointer = p; refresh() }
+        pointer = p
     }
     override func mouseDown(with event: NSEvent) { if !isPressed { Trace.log("mouse down"); press(point(event)) } }
     override func mouseDragged(with event: NSEvent) { drag(to: point(event)) }
@@ -524,7 +620,8 @@ final class OverlayView: NSView {
         }
         start = toEdge(p)
         pointer = p
-        hover = windows.first { $0.frame.contains(p) }
+        pressed = choice(at: p)
+        over = windows.first { $0.frame.contains(p) }?.id
         refresh()
     }
     func drag(to p: CGPoint) {
@@ -562,7 +659,11 @@ final class OverlayView: NSView {
         if let r = area {
             if r.width >= 2, r.height >= 2 { adjust(r) } else { area = nil; refresh() }
         } else if let placed { adjust(placed) } else if again { refresh() } // a click off the area only lets go of it
-        else if let hover { done(.window(hover)) } else if recording { done(.area(bounds)) }
+        else if let hover {
+            // A click on one of the choices takes that one; anywhere else, the one that's lit.
+            let page = pressed.map { $0 == 1 } ?? pageOnly
+            done(page && hover.page != nil ? .page(hover) : .window(hover))
+        } else if recording { done(.area(bounds)) }
     }
     /// A screenshot's area waits here to be resized or moved. An area to record gets its handles beside the Record button.
     private func adjust(_ r: CGRect) {
@@ -586,6 +687,7 @@ final class OverlayView: NSView {
             if let d { area = AreaEdit.move(.body, r, by: d, in: bounds); refresh() }
             return
         }
+        if event.keyCode == 48, area == nil, start == nil, shape == nil { choose(page: !pageOnly); return }
         if area == nil, start == nil, event.charactersIgnoringModifiers?.lowercased() == "r" { onLast?(); return }
         if event.keyCode == 123 || event.keyCode == 124, area == nil {
             SavedSizes.shared.step(event.keyCode == 124 ? 1 : -1)
@@ -613,7 +715,7 @@ private final class Chip: Pane {
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
-    var fill = NSColor.black.withAlphaComponent(0.8)
+    var fill = NSColor.black.withAlphaComponent(0.8) { didSet { if fill != oldValue { needsDisplay = true } } }
     var text = "" { didSet {
         guard text != oldValue else { return }
         let s = (text as NSString).size(withAttributes: attributes)

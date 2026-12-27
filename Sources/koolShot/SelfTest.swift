@@ -246,6 +246,7 @@ enum SelfTest {
     }
 
     static func run(output: URL) -> Int32 {
+        Toast.quiet = true
         // Never the person's own keys: a copy built for checking would make macOS ask for them.
         Secrets.service = "com.mikekool.koolshot.ai.check"
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -270,6 +271,61 @@ enum SelfTest {
         board.clearContents(); m.onCopy()
         check(board.data(forType: .png).flatMap { NSBitmapImageRep(data: $0) }.map { $0.pixelsWide == 1800 && $0.pixelsHigh == 1120 } == true && m.status == "Copied", "Copy works before anything is drawn")
         snapshot(e.window!.contentView!, output.appendingPathComponent("copied.png"))
+        if let root = e.window?.contentView, let foot = root.subviews.first(where: { $0 is NSHostingView<BottomBar> }) {
+            root.layoutSubtreeIfNeeded()
+            check(foot.frame == CGRect(x: 0, y: 0, width: root.bounds.width, height: BottomBar.height), "Share, Cancel, Copy and Save are in a bar along the bottom")
+            check(foot.frame.contains(BottomBar.shareBox(in: root.bounds)), "the share menu opens from that bar")
+            // The real bar, in a window just off the screen: buttons take no clicks in a window that isn't open.
+            let w = NSWindow(contentRect: CGRect(x: -6000, y: -6000, width: 1000, height: BottomBar.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false; w.contentView = NSHostingView(rootView: BottomBar(model: m)); w.orderFrontRegardless(); settle()
+            func press(fromRight x: CGFloat) {
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    w.sendEvent(NSEvent.mouseEvent(with: t, location: CGPoint(x: 1000 - x, y: BottomBar.height / 2), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+                    settle()
+                }
+            }
+            var pressed: [String] = []
+            let (save, copy, share, cancel) = (m.onSave, m.onCopy, m.onShare, m.onCancel)
+            m.onSave = { pressed.append("save") }; m.onCopy = { pressed.append("copy") }; m.onShare = { pressed.append("share") }; m.onCancel = { pressed.append("cancel") }
+            press(fromRight: 60); press(fromRight: 210); press(fromRight: BottomBar.edge + 2 * (BottomBar.wide + BottomBar.gap) + BottomBar.narrow / 2); press(fromRight: 1000 - BottomBar.shareBox(in: CGRect(x: 0, y: 0, width: 1000, height: 400)).midX)
+            (m.onSave, m.onCopy, m.onShare, m.onCancel) = (save, copy, share, cancel)
+            w.close()
+            check(pressed == ["save", "copy", "cancel", "share"], "clicking Save, Copy, Cancel and Share does each one (\(pressed.joined(separator: ", ")))")
+        } else { check(false, "a screenshot has its bar at the bottom") }
+        check(Toast.last == "Copied to clipboard" && Toast.panel == nil, "copying says so")
+        do {
+            let kept = output.appendingPathComponent("kept-\(UUID().uuidString)"); try? Data().write(to: kept)
+            defer { try? FileManager.default.removeItem(at: kept) }
+            func editor(_ recent: URL?) -> (EditorWindowController, () -> Bool) {
+                let x = EditorWindowController(image: image, scale: 2, screen: nil); var closed = false
+                x.onClose = { _ in closed = true }; x.recent = recent; x.model.markUnsaved()
+                x.window?.setFrameOrigin(NSPoint(x: -6000, y: -6000)); x.window?.orderFrontRegardless()
+                return (x, { closed })
+            }
+            let (a, aClosed) = editor(kept); a.model.onCancel(); settle()
+            check(aClosed() && a.window?.attachedSheet == nil, "Cancel closes a screenshot at once when it's among the recent captures")
+            let (b, bClosed) = editor(nil); b.model.onCancel(); settle()
+            check(!bClosed() && b.window?.attachedSheet != nil, "Cancel asks first when nothing else keeps the picture")
+            if let s = b.window?.attachedSheet { b.window?.endSheet(s, returnCode: .alertSecondButtonReturn) }
+            settle(); check(!bClosed(), "Keep Editing leaves it open"); b.window?.close()
+            let (d, dClosed) = editor(kept); d.project = kept; d.model.onCancel(); settle()
+            check(!dClosed() && d.window?.attachedSheet != nil, "Cancel asks first about changes to a project")
+            if let s = d.window?.attachedSheet { d.window?.endSheet(s, returnCode: .alertSecondButtonReturn) }
+            settle(); d.window?.close()
+        }
+        Toast.quiet = false
+        let began = Date()
+        Toast.show("Copied to clipboard", over: e.window)
+        let toast = Toast.panel
+        RunLoop.main.run(until: began.addingTimeInterval(0.4))
+        if let toast, let v = toast.contentView {
+            check(toast.isVisible && toast.alphaValue == 1 && toast.ignoresMouseEvents && !toast.canBecomeKey, "the message shows at once, and takes no clicks or typing")
+            check(e.pictureArea.map { $0.insetBy(dx: 0, dy: -20).contains(CGPoint(x: toast.frame.midX, y: toast.frame.midY)) } == true, "it sits over the picture, above the buttons")
+            snapshot(v, output.appendingPathComponent("toast.png"))
+        } else { check(false, "the message shows at once") }
+        RunLoop.main.run(until: began.addingTimeInterval(1.6)); check(Toast.panel != nil, "it stays long enough to read")
+        RunLoop.main.run(until: began.addingTimeInterval(2.3)); check(Toast.panel == nil && toast?.isVisible == false, "it's gone after two seconds")
+        Toast.quiet = true
         m.status = ""
         let fresh = EditorModel(image: image, scale: 2)
         fresh.markUnsaved(); fresh.checkpoint(); fresh.rollback()
@@ -618,6 +674,53 @@ enum SelfTest {
         o3.confirm()
         if case .area(let r)? = picked { check(r == CGRect(x: 50, y: 60, width: 300, height: 200) && calls == 4, "a drag macOS never delivered still selects its area") }
         else { check(false, "a drag macOS never delivered still selects its area") }
+
+        // The page inside a browser: made-up windows whose bars and pages have all sorts of colors.
+        func browser(bar: CGFloat, page: CGFloat, line: CGFloat?, tall: CGFloat = 1, header: CGFloat? = nil, scale: Int = 2, top: CGFloat = 86, message: Bool = false, sidebar: Bool = false) -> CGImage {
+            let w = 900 * scale, h = 600 * scale, s = CGFloat(scale)
+            let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            func fill(_ g: CGFloat, _ x: CGFloat, _ y: CGFloat, _ wide: CGFloat, _ high: CGFloat) { c.setFillColor(CGColor(srgbRed: g, green: g, blue: g, alpha: 1)); c.fill(CGRect(x: x * s, y: CGFloat(h) - (y + high) * s, width: wide * s, height: high * s)) }
+            fill(page, 0, 0, 900, 600); fill(bar * 0.85, 0, 0, 900, 40); fill(bar, 0, 40, 900, top - 40); fill(bar * 0.9, 100, 48, 700, 28)
+            var y = top
+            if let line { fill(line, 0, y, 900, tall); y += tall }
+            if message { fill(bar, 0, y, 900, 56); fill(0.5, 200, y + 20, 300, 12); y += 56; fill(line ?? 0, 0, y, 900, tall); y += tall }
+            if let header { fill(header, 0, y, 900, 64); fill(0.7, 0, y + 64, 900, 1) }
+            fill(0.4, 0, y + 8, 60, 14)
+            if sidebar { fill(bar, 0, 40, 200, 560) }
+            return c.makeImage()!
+        }
+        func top(_ i: CGImage, _ s: CGFloat = 2) -> Int? { BrowserPage.top(of: i, scale: s, least: 60) }
+        check(top(browser(bar: 1, page: 1, line: 0.9)) == 174 && top(browser(bar: 0.3, page: 0.3, line: 0.34)) == 174, "a page the same color as the browser's bars is still found, by the line between them")
+        check(top(browser(bar: 1, page: 0.1, line: nil)) == 172 && top(browser(bar: 0.2, page: 1, line: 0.25, tall: 0.5)) == 173, "a page of another color is found, with or without a line")
+        check(top(browser(bar: 1, page: 1, line: 0.9, header: 1)) == 174 && top(browser(bar: 1, page: 1, line: 0.9, header: 0.1)) == 174, "a page's own header stays part of the page")
+        check(top(browser(bar: 1, page: 1, line: 0.9, top: 120)) == 242 && top(browser(bar: 1, page: 1, line: 0.9, message: true)) == 288, "bookmarks and a message bar are left out of the page")
+        check(top(browser(bar: 1, page: 0.5, line: 0.9, scale: 1), 1) == 87, "the page is found on an ordinary screen too")
+        check(top(browser(bar: 1, page: 1, line: nil)) == nil && top(browser(bar: 1, page: 0.2, line: 0.9, sidebar: true)) == nil, "when the page can't be told apart, nothing is guessed")
+        check(BrowserPage.least("com.google.Chrome") == 60 && BrowserPage.least("com.apple.Safari") == 44 && BrowserPage.least("com.apple.finder") == nil && BrowserPage.least(nil) == nil, "browsers are known by name")
+        do {
+            let web = WindowInfo(id: 8, frame: CGRect(x: 100, y: 100, width: 700, height: 420), least: 60), page = CGRect(x: 100, y: 187, width: 700, height: 333)
+            func fresh() -> OverlayView { let v = OverlayView(size: CGSize(width: 900, height: 560), scale: 2, windows: [web]) { picked = $0; calls += 1 }; host.contentView = v; v.show(image, scale: 2); return v }
+            func gotPage() -> Bool { if case .page(let w)? = picked { return w.page == page }; return false }
+            func gotWindow() -> Bool { if case .window(let w)? = picked { return w.id == 8 }; return false }
+            let v = fresh()
+            v.follow(down: false, at: CGPoint(x: 300, y: 300))
+            check(v.offered == web.frame && v.choiceFrames.isEmpty, "the window under a still pointer is picked out exactly, with no choices until its page is found")
+            v.found(page: page, in: 8)
+            check(v.offered == web.frame && v.choiceFrames.count == 2, "over a browser the whole window comes first, and the page is offered")
+            snapshot(v, output.appendingPathComponent("browser-window.png"))
+            key(v, "\t", 48); check(v.offered == page, "Tab switches to only the page")
+            snapshot(v, output.appendingPathComponent("browser-page.png"))
+            let mid = v.choiceFrames.map { CGPoint(x: $0.midX, y: $0.midY) }
+            guard mid.count == 2 else { check(false, "both choices are there to click"); return 1 }
+            picked = nil; drag(v, [CGPoint(x: 300, y: 120)]); check(gotPage(), "then a click anywhere in the window takes the page")
+            key(v, "\t", 48); check(v.offered == web.frame, "Tab goes back to the whole window")
+            picked = nil; drag(v, [CGPoint(x: 300, y: 300)]); check(gotWindow(), "a click takes the whole window")
+            v.refresh(); picked = nil; drag(v, [mid[1]]); check(gotPage(), "clicking Page only takes the page")
+            key(v, "\t", 48); picked = nil; drag(v, [mid[0]]); check(gotWindow(), "clicking Whole window takes the window")
+            picked = nil; let u = fresh(); u.found(page: page, in: 8); u.adjusts = false
+            drag(u, [CGPoint(x: 200, y: 250), CGPoint(x: 400, y: 350)])
+            if case .area(let r)? = picked { check(r == CGRect(x: 200, y: 250, width: 200, height: 100), "dragging over a browser still draws an area") } else { check(false, "dragging over a browser still draws an area") }
+        }
 
         // Before it's used, an area can be resized and moved.
         func freshOverlay(recording: Bool = false) -> OverlayView {

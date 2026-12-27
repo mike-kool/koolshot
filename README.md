@@ -6,6 +6,7 @@ Take a screenshot or record your screen on a Mac, mark it up right away, and sav
 
 - **Press a hotkey, drag, let go.** The editor opens with your capture in it.
 - **Nothing goes into your save folder until you click Save.**
+- **Share, Cancel, Copy and Save are at the bottom right.** A short message tells you when something is on the clipboard. A canceled screenshot stays under Recent Captures for a while.
 - **Record the screen, then draw on the video.** Each mark shows only when you want it to.
 
 **[Download it free at koolshot.app](https://koolshot.app)**, or [build it yourself](#building-it). Want to fix or add something? See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -24,6 +25,10 @@ You can change these, or turn them off, in Settings (⌘, or the gear in the edi
 | ⌃⇧5 | Choose an area to record; press again to start, and again to stop |
 
 ## Choosing an area
+
+Point at a window and the outline goes round it exactly; click to take it. Over a web browser there are two choices: the
+whole window, or only the page, without the tabs, address bar and bookmarks. Click one, or press Tab to switch. koolShot finds
+the page by looking at the window's picture, on your Mac, so it needs no extra permission.
 
 The area you drag keeps its own colors while everything around it goes dark, inside a dashed outline with a soft moving
 light. None of it is in the capture. In Settings under General you can choose the pointer (the K, or one of seven others), set the

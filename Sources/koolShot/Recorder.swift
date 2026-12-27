@@ -175,6 +175,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     }
 
     private func begin() {
+        Toast.hide()
         guard let (px, r, screen, folder) = chosen else { return }
         held = nil
         clearDims() // the rest of the screen is needed again, and is never recorded dark
