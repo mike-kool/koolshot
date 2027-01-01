@@ -4,7 +4,7 @@
 
 Take a screenshot or record your screen on a Mac, mark it up right away, and save it when you're ready.
 
-- **Press a hotkey, drag, let go.** The editor opens with your capture in it. Its window fits the capture, and you can make it any size; tools that don't fit move into a » menu.
+- **Press a hotkey, drag, let go.** The editor opens with your capture in it. Its window fits the capture, and you can make it any size: the picture scales to fit, and tools that don't fit move into a » menu.
 - **Nothing goes into your save folder until you click Save.**
 - **Share, Cancel, Copy and Save are at the bottom right.** A short message tells you when something is on the clipboard. A canceled screenshot stays under Recent Captures for a while.
 - **Record the screen, then draw on the video.** Each mark shows only when you want it to.

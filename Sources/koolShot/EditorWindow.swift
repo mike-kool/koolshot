@@ -12,7 +12,7 @@ private final class CenteringClipView: NSClipView {
     }
 }
 
-/// Scroll bars stay in sight whenever the picture is bigger than its part of the window, whatever the Mac's own setting is.
+/// Scroll bars stay in sight whenever you zoom in past its part of the window, whatever the Mac's own setting is.
 private final class PictureScrollView: NSScrollView {
     override var scrollerStyle: NSScroller.Style { get { .legacy } set { super.scrollerStyle = .legacy } }
 }
@@ -424,7 +424,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         scroll.contentView = CenteringClipView()
         scroll.documentView = canvas
         scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .legacy
-        scroll.allowsMagnification = true; scroll.minMagnification = 0.1; scroll.maxMagnification = 8
+        scroll.allowsMagnification = true; scroll.minMagnification = 0.01; scroll.maxMagnification = 8
         applyTheme()
         themeWatch = ToolbarPrefs.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.applyTheme() } }
         let bottom: NSView = timeline ?? { let b = NSHostingView(rootView: BottomBar(model: model)); b.sizingOptions = []; return b }()
@@ -461,7 +461,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         timeline?.onShare = { [weak self] in self?.shareVideo(from: self?.timeline?.share) }
         model.onAddCapture = { [weak self] in if let self { canvas.commitText(); onAddCapture(self) } }
         model.onPasteImage = { [weak self] in self?.canvas.commitText(); self?.canvas.pastePicture() }
-        model.onZoom = { [weak self] z in if let z { self?.scroll.magnification = z } else { self?.zoomToFit(nil) } }
+        model.onZoom = { [weak self] z in if let z { self?.zoom(z) } else { self?.zoomToFit(nil) } }
         if let clip {
             model.renderer.camera = clip.cameraFrame
             clip.onFrame = { [weak self] f in
@@ -488,6 +488,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             zoomToFit(nil)
         }
         scroll.contentView.postsBoundsChangedNotifications = true
+        scroll.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(roomChanged), name: NSView.frameDidChangeNotification, object: scroll)
+        NotificationCenter.default.addObserver(self, selector: #selector(pinched), name: NSScrollView.willStartLiveMagnifyNotification, object: scroll)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         scrolled()
         model.onReadText = { [weak self] in self?.copyText() }
@@ -546,11 +549,17 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     @objc func zoomToFit(_ sender: Any?) {
         let room = scroll.frame.size, doc = canvas.frame.size
         guard doc.width > 0, doc.height > 0 else { return }
-        scroll.magnification = min(1, (room.width - 24) / doc.width, (room.height - 24) / doc.height)
+        fits = true
+        scroll.magnification = min(1, max(1, room.width - 24) / doc.width, max(1, room.height - 24) / doc.height)
     }
-    @objc func zoomActual(_ sender: Any?) { scroll.magnification = 1 }
-    @objc func zoomIn(_ sender: Any?) { scroll.magnification *= 1.25 }
-    @objc func zoomOut(_ sender: Any?) { scroll.magnification /= 1.25 }
+    /// The whole picture stays in view as the window changes size, until someone picks a zoom of their own. Fit in Window goes back to it.
+    private var fits = true
+    private func zoom(_ z: CGFloat) { fits = false; scroll.magnification = z }
+    @objc private func pinched() { fits = false }
+    @objc private func roomChanged() { if fits { zoomToFit(nil) } }
+    @objc func zoomActual(_ sender: Any?) { zoom(1) }
+    @objc func zoomIn(_ sender: Any?) { zoom(scroll.magnification * 1.25) }
+    @objc func zoomOut(_ sender: Any?) { zoom(scroll.magnification / 1.25) }
 
     @discardableResult func copyImage() -> Bool {
         canvas.commitText()
@@ -741,7 +750,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         if Prefs.closeAfterSaving { DispatchQueue.main.async { [weak self] in if let self, !model.dirty { window?.close() } } }
     }
 
-    private func write(to url: URL) throws {
+    /// Always from the capture itself, never from how big it's drawn in the window.
+    func write(to url: URL) throws {
         let jpeg = ["jpg", "jpeg"].contains(url.pathExtension.lowercased())
         guard let data = jpeg ? model.picture?.jpeg(scale: model.scale) : model.png else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: url)

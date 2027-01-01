@@ -267,14 +267,29 @@ enum SelfTest {
         let want = CGSize(width: min(e.canvas.frame.width + 48, room.width * 0.9), height: min(e.canvas.frame.height + 48 + EditorToolbar.height + BottomBar.height, room.height * 0.88))
         check(abs(opened.width - want.width) < 2 && abs(opened.height - want.height) < 2, "the window opens the size of the capture (\(Int(opened.width))×\(Int(opened.height)))")
         check(!e.view.across && !e.view.down, "no scroll bars while the whole picture shows")
-        let zoom = e.view.zoom
         for s in [CGSize(width: 400, height: 260), CGSize(width: 640, height: 400), CGSize(width: 800, height: 900), CGSize(width: 1300, height: 300)] {
             w.setContentSize(s); settle()
             check(w.contentView!.frame.size == s, "the window can be \(Int(s.width))×\(Int(s.height)) (\(w.contentView!.frame.size))")
-            check(e.view.zoom == zoom, "the picture keeps its zoom at \(Int(s.width))×\(Int(s.height))")
-            check(e.view.across == (s.width < 900) && e.view.down == (s.height < 600), "scroll bars show when the picture is bigger than its space at \(Int(s.width))×\(Int(s.height))")
+            let doc = e.canvas.frame.size, left = CGSize(width: s.width - 24, height: s.height - EditorToolbar.height - BottomBar.height - 24)
+            check(abs(e.view.zoom - min(1, left.width / doc.width, left.height / doc.height)) < 0.002 && !e.view.across && !e.view.down, "the whole picture shrinks or grows to fit, without scroll bars, at \(Int(s.width))×\(Int(s.height)) (\(Int(e.view.zoom * 100))%)")
             snapshot(w.contentView!, output.appendingPathComponent("size-\(Int(s.width)).png"))
         }
+        // However small it's drawn, what's copied and saved is the original, pixel for pixel.
+        w.setContentSize(CGSize(width: 1200, height: 800)); settle()
+        let large = m.png
+        w.setContentSize(CGSize(width: 400, height: 260)); settle()
+        EditorModel.pasteboard.clearContents(); e.copyImage()
+        let file = output.appendingPathComponent("shrunk-\(UUID().uuidString).png"); try? e.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let copied = EditorModel.pasteboard.data(forType: .png), saved = try? Data(contentsOf: file)
+        for (d, how) in [(copied, "copied"), (saved, "saved")] {
+            let size = d.flatMap { NSBitmapImageRep(data: $0) }.map { ($0.pixelsWide, $0.pixelsHigh) } ?? (0, 0)
+            check(e.view.zoom < 0.2 && size == (image.width, image.height) && d == large, "drawn at \(Int(e.view.zoom * 100))%, it's \(how) at its original size (\(size.0)×\(size.1))")
+        }
+        m.onZoom(1); w.setContentSize(CGSize(width: 640, height: 400)); settle()
+        check(e.view.zoom == 1 && e.view.across && e.view.down, "a zoom you chose stays when the window changes, with scroll bars")
+        m.onZoom(nil); settle()
+        check(e.view.zoom < 1 && !e.view.across && !e.view.down, "Fit in Window shows all of it again")
         // Open each overflow menu with a real click, and choose something from it.
         w.setContentSize(CGSize(width: 400, height: 260)); settle()
         func choose(_ y: CGFloat, _ title: String) -> [String] {
