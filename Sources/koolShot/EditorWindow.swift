@@ -12,25 +12,30 @@ private final class CenteringClipView: NSClipView {
     }
 }
 
+/// Scroll bars stay in sight whenever the picture is bigger than its part of the window, whatever the Mac's own setting is.
+private final class PictureScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style { get { .legacy } set { super.scrollerStyle = .legacy } }
+}
+
 private struct ReadoutView: View {
     @ObservedObject var readout: Readout
     let model: EditorModel
     let page: CGSize
     let chosen: OutputSize
+    var shown: Set<ToolbarItem> = [.colorReadout, .size, .zoom]
 
     var body: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 6) {
+            if shown.contains(.colorReadout) { HStack(spacing: 6) {
                 Circle().fill(readout.color.map(Color.init(nsColor:)) ?? .clear)
                     .overlay(Circle().strokeBorder(Color.primary.opacity(0.3))).frame(width: 14, height: 14)
                 stat(readout.color?.hex ?? "–", "Tab to copy", 62)
+            } }
+            if shown.contains(.size) { SizeMenu(model: model, page: page, chosen: chosen) }
+            if shown.contains(.zoom) {
+                Menu { ZoomItems(model: model) } label: { Text("\(Int((readout.zoom * 100).rounded()))%").monospacedDigit() }
+                    .menuStyle(.borderlessButton).fixedSize().frame(width: 62, alignment: .trailing).help("Zoom")
             }
-            SizeMenu(model: model, page: page, chosen: chosen)
-            Menu {
-                Button("Fit in Window") { model.onZoom(nil) }
-                ForEach([50, 100, 200, 400], id: \.self) { z in Button("\(z)%") { model.onZoom(CGFloat(z) / 100) } }
-            } label: { Text("\(Int((readout.zoom * 100).rounded()))%").monospacedDigit() }
-                .menuStyle(.borderlessButton).fixedSize().help("Zoom")
         }
     }
     private func stat(_ value: String, _ name: String, _ width: CGFloat) -> some View {
@@ -38,6 +43,21 @@ private struct ReadoutView: View {
             Text(value).font(.system(size: 11, weight: .medium).monospacedDigit())
             Text(name).font(.system(size: 9)).foregroundStyle(.secondary)
         }.frame(width: width, alignment: .leading)
+    }
+}
+
+private struct ZoomItems: View {
+    let model: EditorModel
+    var body: some View {
+        Button("Fit in Window") { model.onZoom(nil) }
+        ForEach([50, 100, 200, 400], id: \.self) { z in Button("\(z)%") { model.onZoom(CGFloat(z) / 100) } }
+    }
+}
+private struct BackdropItems: View {
+    let model: EditorModel
+    var body: some View {
+        Button("None") { model.pick(backdrop: -1) }
+        ForEach(Renderer.backdrops.indices, id: \.self) { i in Button(Renderer.backdrops[i].name) { model.pick(backdrop: i) } }
     }
 }
 
@@ -112,140 +132,232 @@ private final class PinView: NSImageView {
 
 struct EditorToolbar: View {
     static let height: CGFloat = 84
+    let model: EditorModel
+    var body: some View { GeometryReader { g in ToolbarRows(model: model, width: g.size.width) } }
+}
+
+/// The two rows of the toolbar, for a window this wide. What doesn't fit is in a menu at the end of its row.
+struct ToolbarRows: View {
     @ObservedObject var model: EditorModel
+    let width: CGFloat
     @ObservedObject private var prefs = ToolbarPrefs.shared
+    @State private var addingSize = false
     private var theme: ToolbarTheme { prefs.theme }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 2) {
-                // Pictures have a big Copy button beside Save, in the bar at the bottom.
-                if model.clip != nil { Button { model.onCopy() } label: { icon("doc.on.doc") }.help("Copy this frame with markup (⌘C)").accessibilityLabel("Copy this frame") }
-                Button { model.onPin() } label: { icon("pin") }.help("Pin on top of other windows").accessibilityLabel("Pin")
-                if model.clip == nil { DragOut(model: model).frame(width: 30, height: 28) }
-                gap
-                // Zooming in is for recordings.
-                ForEach(prefs.tools(video: model.clip != nil), id: \.self) { t in
-                    Button { model.tool = t } label: { icon(t.symbol, on: model.tool == t) }
-                        .help("\(t.title) (\(t.key.uppercased()))").accessibilityLabel(t.title)
-                }
-                gap
-                if model.clip == nil { Button { model.onAddCapture() } label: { icon("plus.viewfinder") }.help("Add another capture below this one").accessibilityLabel("Add capture") }
-                Button { model.onPasteImage() } label: { icon("photo.badge.plus") }.help("Paste a picture (⌘V)").accessibilityLabel("Paste picture")
-                LogoMenu(model: model)
-                Menu {
-                    Button("None") { model.pick(backdrop: -1) }
-                    ForEach(Renderer.backdrops.indices, id: \.self) { i in Button(Renderer.backdrops[i].name) { model.pick(backdrop: i) } }
-                } label: { Image(systemName: "photo.artframe") }
-                    .menuStyle(.borderlessButton).frame(width: 40).help("Backdrop").accessibilityLabel("Backdrop")
-                Button { model.onReadText() } label: { icon("text.viewfinder") }.help("Copy the text in this picture").accessibilityLabel("Copy text from picture")
-                Button { model.onRedact() } label: { icon("eye.slash") }.help("Find and blur email addresses, keys, passwords and long numbers").accessibilityLabel("Blur private text")
-                Spacer(minLength: 8)
-                ReadoutView(readout: model.readout, model: model,
-                            page: model.outer.integral.size, chosen: model.state.size)
-            }.frame(height: 44)
+        let plan = ToolbarPlan(model: model, prefs: prefs, width: width)
+        let page = model.outer.integral.size
+        return VStack(spacing: 0) {
+            topRow(plan, page)
             Divider()
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    ForEach(EditorModel.palette.indices, id: \.self) { i in
-                        Button { model.pick(color: i) } label: {
-                            Circle().fill(Color(nsColor: EditorModel.palette[i]))
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
-                                .frame(width: 16, height: 16).padding(3)
-                                .overlay(Circle().strokeBorder(model.colorIndex == i ? Color.accentColor : .clear, lineWidth: 2))
-                                .contentShape(Rectangle())
-                        }
-                        .help("Color \(i + 1) (\(i + 1))").accessibilityLabel("Color \(i + 1)")
-                    }
-                }
-                Divider().frame(height: 20)
-                HStack(spacing: 2) {
-                    ForEach(0..<3, id: \.self) { l in
-                        Button { model.pick(level: l) } label: {
-                            Circle().fill(Color.primary).frame(width: [5, 9, 13][l], height: [5, 9, 13][l]).frame(width: 26, height: 26)
-                                .background(model.level == l ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }
-                        .help(["Small", "Medium", "Large"][l] + " ([ and ])").accessibilityLabel(["Small", "Medium", "Large"][l])
-                    }
-                }
-                Divider().frame(height: 20)
-                HStack(spacing: 2) {
-                    ForEach(TextLook.allCases, id: \.self) { l in
-                        Button { model.pick(look: l) } label: {
-                            Image(systemName: l.symbol).frame(width: 26, height: 26)
-                                .background(model.look == l ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }.help("Text: \(l.title)").accessibilityLabel("Text: \(l.title)")
-                    }
-                }
-                Divider().frame(height: 20)
-                HStack(spacing: 2) {
-                    ForEach(Fill.allCases, id: \.self) { f in
-                        Button { model.pick(fill: f) } label: {
-                            Image(systemName: f.symbol).frame(width: 26, height: 26)
-                                .background(model.fill == f ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }.help("Shapes: \(f.title)").accessibilityLabel(f.title)
-                    }
-                }
-                if model.clip?.camera != nil {
-                    Divider().frame(height: 20)
-                    HStack(spacing: 2) {
-                        let on = model.cameraMark != nil
-                        Button { model.toggleCamera() } label: {
-                            Image(systemName: on ? "video.fill" : "video.slash").frame(width: 26, height: 26).contentShape(Rectangle())
-                        }.help(on ? "Take the camera picture out of the video" : "Put the camera picture back").accessibilityLabel(on ? "Remove camera" : "Show camera")
-                        ForEach(CameraShape.allCases, id: \.self) { s in
-                            Button { model.pick(camera: s) } label: {
-                                Image(systemName: s.symbol).frame(width: 26, height: 26)
-                                    .background(model.cameraMark?.cameraShape == s ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                    .contentShape(Rectangle())
-                            }.disabled(!on).help("Camera: \(s.title)").accessibilityLabel("Camera: \(s.title)")
-                        }
-                    }
-                }
-                Divider().frame(height: 20)
-                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!model.canUndo).help("Undo (⌘Z)")
-                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!model.canRedo).help("Redo (⇧⌘Z)")
-                Spacer(minLength: 8)
-                // A picture's messages are in the bar at the bottom.
-                Text(model.clip == nil ? "" : model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                // A video has its own, bigger Save button by the timeline.
-                Button { model.onSaveProject() } label: { icon("square.and.arrow.down.on.square") }
-                    .help("Save as a project, to keep editing later (⌥⌘S)").accessibilityLabel("Save project")
-                if model.clip != nil, NarrationPrefs.on {
-                    Button { model.onNarrate() } label: { icon("waveform.badge.mic") }.help("Narrate this recording with AI").accessibilityLabel("Narrate")
-                }
-                Button { (NSApp.delegate as? AppDelegate)?.showHelp(nil) } label: { icon("questionmark.circle") }.help("koolShot Help").accessibilityLabel("Help")
-                Button { model.showsLayers.toggle() } label: { icon("square.3.layers.3d", on: model.showsLayers) }
-                    .help(model.showsLayers ? "Hide the layers list" : "Show the layers list: every mark, to reorder, hide or lock").accessibilityLabel("Layers")
-                Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { icon("gearshape") }.help("Settings (⌘,)").accessibilityLabel("Settings")
-                if model.clip != nil {
-                    Button { model.onShare() } label: { icon("square.and.arrow.up") }
-                        .help("Save this video and share it with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
-                }
-            }.frame(height: 39)
+            lowRow(plan)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
-        .frame(height: Self.height)
+        .frame(height: EditorToolbar.height)
         .foregroundStyle(theme.ink)
         .background(theme.backdrop)
         .overlay(alignment: .bottom) { if theme.glow { LinearGradient(colors: theme.on, startPoint: .leading, endPoint: .trailing).frame(height: 1.5).opacity(0.8) } }
         .environment(\.colorScheme, theme.dark.map { $0 ? .dark : .light } ?? scheme)
     }
+    private func topRow(_ plan: ToolbarPlan, _ page: CGSize) -> some View {
+        let top = plan.top
+        return HStack(spacing: 2) {
+            // Pictures have a big Copy button beside Save, in the bar at the bottom.
+            if top.contains(.copyFrame) { Button { model.onCopy() } label: { icon("doc.on.doc") }.help("Copy this frame with markup (⌘C)").accessibilityLabel("Copy this frame") }
+            if top.contains(.pin) { Button { model.onPin() } label: { icon("pin") }.help("Pin on top of other windows").accessibilityLabel("Pin") }
+            if top.contains(.dragOut) { DragOut(model: model).frame(width: 30, height: 28) }
+            if top.contains(.pin) { gap }
+            ForEach(plan.tools, id: \.self) { t in
+                Button { model.tool = t } label: { icon(t.symbol, on: model.tool == t) }
+                    .help("\(t.title) (\(t.key.uppercased()))").accessibilityLabel(t.title)
+            }
+            if top.contains(.paste) { gap }
+            if top.contains(.addCapture) { Button { model.onAddCapture() } label: { icon("plus.viewfinder") }.help("Add another capture below this one").accessibilityLabel("Add capture") }
+            if top.contains(.paste) { Button { model.onPasteImage() } label: { icon("photo.badge.plus") }.help("Paste a picture (⌘V)").accessibilityLabel("Paste picture") }
+            if top.contains(.logo) { LogoMenu(model: model) }
+            if top.contains(.backdrop) {
+                Menu { BackdropItems(model: model) } label: { Image(systemName: "photo.artframe") }
+                    .menuStyle(.borderlessButton).frame(width: 40).help("Backdrop").accessibilityLabel("Backdrop")
+            }
+            if top.contains(.readText) { Button { model.onReadText() } label: { icon("text.viewfinder") }.help("Copy the text in this picture").accessibilityLabel("Copy text from picture") }
+            if top.contains(.redact) { Button { model.onRedact() } label: { icon("eye.slash") }.help("Find and blur email addresses, keys, passwords and long numbers").accessibilityLabel("Blur private text") }
+            Spacer(minLength: 8)
+            ReadoutView(readout: model.readout, model: model,
+                        page: page, chosen: model.state.size, shown: top)
+            if plan.topSpills { moreTools(plan, page) }
+        }.frame(height: 44)
+    }
+    private func lowRow(_ plan: ToolbarPlan) -> some View {
+        let low = plan.low
+        return HStack(spacing: 10) {
+            if low.contains(.colors) { colorsGroup; Divider().frame(height: 20) }
+            if low.contains(.sizes) { sizesGroup; Divider().frame(height: 20) }
+            if low.contains(.looks) { looksGroup; Divider().frame(height: 20) }
+            if low.contains(.fills) { fillsGroup; Divider().frame(height: 20) }
+            if low.contains(.camera) { cameraGroup; Divider().frame(height: 20) }
+            Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!model.canUndo).help("Undo (⌘Z)")
+            Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!model.canRedo).help("Redo (⇧⌘Z)")
+            Spacer(minLength: 8)
+            // A picture's messages are in the bar at the bottom.
+            Text(model.clip == nil ? "" : model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            // A video has its own, bigger Save button by the timeline.
+            if low.contains(.project) { Button { model.onSaveProject() } label: { icon("square.and.arrow.down.on.square") }
+                .help("Save as a project, to keep editing later (⌥⌘S)").accessibilityLabel("Save project") }
+            if low.contains(.narrate) {
+                Button { model.onNarrate() } label: { icon("waveform.badge.mic") }.help("Narrate this recording with AI").accessibilityLabel("Narrate")
+            }
+            if low.contains(.help) { Button { (NSApp.delegate as? AppDelegate)?.showHelp(nil) } label: { icon("questionmark.circle") }.help("koolShot Help").accessibilityLabel("Help") }
+            if low.contains(.layers) { Button { model.showsLayers.toggle() } label: { icon("square.3.layers.3d", on: model.showsLayers) }
+                .help(model.showsLayers ? "Hide the layers list" : "Show the layers list: every mark, to reorder, hide or lock").accessibilityLabel("Layers") }
+            if low.contains(.settings) { Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { icon("gearshape") }.help("Settings (⌘,)").accessibilityLabel("Settings") }
+            if low.contains(.share) {
+                Button { model.onShare() } label: { icon("square.and.arrow.up") }
+                    .help("Save this video and share it with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
+            }
+            if plan.lowSpills { moreOptions(plan) }
+        }.frame(height: 39)
+    }
+    private var colorsGroup: some View {
+        HStack(spacing: 5) {
+            ForEach(EditorModel.palette.indices, id: \.self) { i in
+                Button { model.pick(color: i) } label: {
+                    Circle().fill(Color(nsColor: EditorModel.palette[i]))
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+                        .frame(width: 16, height: 16).padding(3)
+                        .overlay(Circle().strokeBorder(model.colorIndex == i ? Color.accentColor : .clear, lineWidth: 2))
+                        .contentShape(Rectangle())
+                }
+                .help("Color \(i + 1) (\(i + 1))").accessibilityLabel("Color \(i + 1)")
+            }
+        }
+    }
+    private var sizesGroup: some View {
+        HStack(spacing: 2) {
+            ForEach(0..<3, id: \.self) { l in
+                Button { model.pick(level: l) } label: {
+                    Circle().fill(Color.primary).frame(width: [5, 9, 13][l], height: [5, 9, 13][l]).frame(width: 26, height: 26)
+                        .background(model.level == l ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .help(["Small", "Medium", "Large"][l] + " ([ and ])").accessibilityLabel(["Small", "Medium", "Large"][l])
+            }
+        }
+    }
+    private var looksGroup: some View {
+        HStack(spacing: 2) {
+            ForEach(TextLook.allCases, id: \.self) { l in
+                Button { model.pick(look: l) } label: {
+                    Image(systemName: l.symbol).frame(width: 26, height: 26)
+                        .background(model.look == l ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }.help("Text: \(l.title)").accessibilityLabel("Text: \(l.title)")
+            }
+        }
+    }
+    private var fillsGroup: some View {
+        HStack(spacing: 2) {
+            ForEach(Fill.allCases, id: \.self) { f in
+                Button { model.pick(fill: f) } label: {
+                    Image(systemName: f.symbol).frame(width: 26, height: 26)
+                        .background(model.fill == f ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }.help("Shapes: \(f.title)").accessibilityLabel(f.title)
+            }
+        }
+    }
+    private var cameraGroup: some View {
+        HStack(spacing: 2) {
+            let on = model.cameraMark != nil
+            Button { model.toggleCamera() } label: {
+                Image(systemName: on ? "video.fill" : "video.slash").frame(width: 26, height: 26).contentShape(Rectangle())
+            }.help(on ? "Take the camera picture out of the video" : "Put the camera picture back").accessibilityLabel(on ? "Remove camera" : "Show camera")
+            ForEach(CameraShape.allCases, id: \.self) { s in
+                Button { model.pick(camera: s) } label: {
+                    Image(systemName: s.symbol).frame(width: 26, height: 26)
+                        .background(model.cameraMark?.cameraShape == s ? Color.primary.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }.disabled(!on).help("Camera: \(s.title)").accessibilityLabel("Camera: \(s.title)")
+            }
+        }
+    }
     @Environment(\.colorScheme) private var scheme
     private var gap: some View { Divider().frame(height: 22).padding(.horizontal, 6) }
+    /// The end of the top row: the tools and buttons there's no room for. It shows the chosen tool when that's one of them.
+    private func moreTools(_ plan: ToolbarPlan, _ page: CGSize) -> some View {
+        let out = plan.topOut, chosen = plan.toolsOut.first { $0 == model.tool }
+        return Menu {
+            ForEach(plan.toolsOut, id: \.self) { t in
+                Toggle(isOn: Binding(get: { model.tool == t }, set: { _ in model.tool = t })) { Label("\(t.title) (\(t.key.uppercased()))", systemImage: t.symbol) }
+            }
+            if !plan.toolsOut.isEmpty { Divider() }
+            if out.contains(.copyFrame) { Button { model.onCopy() } label: { Label("Copy This Frame", systemImage: "doc.on.doc") } }
+            if out.contains(.pin) { Button { model.onPin() } label: { Label("Pin on Top", systemImage: "pin") } }
+            if out.contains(.addCapture) { Button { model.onAddCapture() } label: { Label("Add Another Capture", systemImage: "plus.viewfinder") } }
+            if out.contains(.paste) { Button { model.onPasteImage() } label: { Label("Paste a Picture", systemImage: "photo.badge.plus") } }
+            if out.contains(.logo) { Menu { LogoItems(model: model) } label: { Label("Logo", systemImage: "seal") } }
+            if out.contains(.backdrop) { Menu { BackdropItems(model: model) } label: { Label("Backdrop", systemImage: "photo.artframe") } }
+            if out.contains(.readText) { Button { model.onReadText() } label: { Label("Copy the Text in This Picture", systemImage: "text.viewfinder") } }
+            if out.contains(.redact) { Button { model.onRedact() } label: { Label("Blur Private Text", systemImage: "eye.slash") } }
+            if out.contains(.size) { Menu { SizeItems(model: model, page: page, chosen: model.state.size, adding: $addingSize) } label: { Label("Size", systemImage: "arrow.up.left.and.arrow.down.right") } }
+            if out.contains(.zoom) { Menu { ZoomItems(model: model) } label: { Label("Zoom", systemImage: "magnifyingglass") } }
+        } label: { icon(chosen?.symbol ?? "chevron.right.2", on: chosen != nil) }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help("More tools").accessibilityLabel(chosen.map { "More tools, \($0.title) chosen" } ?? "More tools")
+            .popover(isPresented: $addingSize, arrowEdge: .bottom) {
+                AddSize(page: page) { s in SavedSizes.shared.add(s); model.pick(size: s); addingSize = false }
+            }
+    }
+    /// The end of the second row: colors, sizes and buttons there's no room for.
+    private func moreOptions(_ plan: ToolbarPlan) -> some View {
+        let out = plan.lowOut
+        func pick(_ title: String, _ symbol: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
+            Toggle(isOn: Binding(get: { on }, set: { _ in act() })) { Label(title, systemImage: symbol) }
+        }
+        return Menu {
+            if out.contains(.colors) { Menu("Color") { ForEach(EditorModel.palette.indices, id: \.self) { i in
+                Toggle(isOn: Binding(get: { model.colorIndex == i }, set: { _ in model.pick(color: i) })) { Label { Text("Color \(i + 1)") } icon: { Image(nsImage: Self.dot(EditorModel.palette[i])) } }
+            } } }
+            if out.contains(.sizes) { Menu("Thickness") { ForEach(0..<3, id: \.self) { l in Toggle(["Small", "Medium", "Large"][l], isOn: Binding(get: { model.level == l }, set: { _ in model.pick(level: l) })) } } }
+            if out.contains(.looks) { Menu("Text Style") { ForEach(TextLook.allCases, id: \.self) { l in pick(l.title, l.symbol, model.look == l) { model.pick(look: l) } } } }
+            if out.contains(.fills) { Menu("Shapes") { ForEach(Fill.allCases, id: \.self) { f in pick(f.title, f.symbol, model.fill == f) { model.pick(fill: f) } } } }
+            if out.contains(.camera) { Menu("Camera") {
+                let on = model.cameraMark != nil
+                Button(on ? "Remove Camera" : "Show Camera") { model.toggleCamera() }
+                ForEach(CameraShape.allCases, id: \.self) { s in pick(s.title, s.symbol, model.cameraMark?.cameraShape == s) { model.pick(camera: s) }.disabled(!on) }
+            } }
+            Divider()
+            if out.contains(.project) { Button { model.onSaveProject() } label: { Label("Save as a Project", systemImage: "square.and.arrow.down.on.square") } }
+            if out.contains(.narrate) { Button { model.onNarrate() } label: { Label("Narrate with AI", systemImage: "waveform.badge.mic") } }
+            if out.contains(.share) { Button { model.onShare() } label: { Label("Share", systemImage: "square.and.arrow.up") } }
+            if out.contains(.layers) { pick("Layers List", "square.3.layers.3d", model.showsLayers) { model.showsLayers.toggle() } }
+            if out.contains(.settings) { Button { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) } label: { Label("Settings", systemImage: "gearshape") } }
+            if out.contains(.help) { Button { (NSApp.delegate as? AppDelegate)?.showHelp(nil) } label: { Label("koolShot Help", systemImage: "questionmark.circle") } }
+        } label: { icon("chevron.right.2") }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help("More options").accessibilityLabel("More options")
+    }
+    private static func dot(_ c: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: 14, height: 14), flipped: false) { r in c.setFill(); NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1)).fill(); return true }
+    }
     private func icon(_ name: String, on: Bool = false) -> some View { theme.face(name, on: on, prefs: prefs) }
 }
 
 /// The Logo button: pick one of your saved pictures to put on this capture.
 struct LogoMenu: View {
+    let model: EditorModel
+    var body: some View {
+        Menu { LogoItems(model: model) } label: {
+            Image(systemName: "seal").font(.system(size: 14, weight: .medium)).frame(width: 28, height: 26).contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Put your logo, or another saved picture, on this capture").accessibilityLabel("Logo")
+    }
+}
+struct LogoItems: View {
     @ObservedObject var model: EditorModel
     @ObservedObject private var logos = Logos.shared
     var body: some View {
-        Menu {
             ForEach(logos.items) { i in Button(i.name) { if !model.addLogo(i.name) { model.status = "That picture couldn't be read" } } }
             if !logos.items.isEmpty { Divider() }
             Button("Add Pictures…") { if let n = logos.choose().first { model.addLogo(n) } }
@@ -253,11 +365,6 @@ struct LogoMenu: View {
             Divider()
             Button("Logo Settings…") { (NSApp.delegate as? AppDelegate)?.showSettings(nil) }
             Button("How Logos Work") { (NSApp.delegate as? AppDelegate)?.showHelp(nil) }
-        } label: {
-            Image(systemName: "seal").font(.system(size: 14, weight: .medium)).frame(width: 28, height: 26).contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help("Put your logo, or another saved picture, on this capture").accessibilityLabel("Logo")
     }
 }
 
@@ -272,7 +379,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
     let model: EditorModel
     let canvas: CanvasView
-    private let scroll = NSScrollView()
+    fileprivate let scroll = PictureScrollView()
+    /// How far in the picture is, and whether its two scroll bars show. For the checks.
+    var view: (zoom: CGFloat, across: Bool, down: Bool) { (scroll.magnification, scroll.horizontalScroller?.isHidden == false, scroll.verticalScroller?.isHidden == false) }
     var onClose: (EditorWindowController) -> Void = { _ in }
     /// A narration was made for this recording: the sound file, and how many lines didn't fit.
     var onNarrated: (EditorWindowController, [(AddedSound, URL)], Int) -> Void = { _, _, _ in }
@@ -297,27 +406,30 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         canvas = CanvasView(model: model)
         let room = (screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
         let want = CGSize(width: canvas.frame.width + 48, height: canvas.frame.height + 48 + EditorToolbar.height + strip)
-        let size = CGSize(width: min(max(want.width, 1020), room.width * 0.9), height: min(max(want.height, 320), room.height * 0.88))
+        // It opens the size of what was captured. From there it can be any size, down to where the buttons at the bottom still fit.
+        let least = CGSize(width: clip == nil ? 400 : 560, height: EditorToolbar.height + strip + 80)
+        let size = CGSize(width: min(max(want.width, least.width), room.width * 0.9), height: min(max(want.height, least.height), room.height * 0.88))
         let w = NSWindow(contentRect: CGRect(x: room.midX - size.width / 2, y: room.midY - size.height / 2, width: size.width, height: size.height),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: w)
         w.title = clip == nil ? "Screenshot" : "Screen Recording"
-        w.minSize = NSSize(width: 1020, height: 260 + strip)
+        w.contentMinSize = least
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.tabbingMode = .disallowed
 
-        let bar = NSHostingView(rootView: EditorToolbar(model: model))
+        // No sizing options: the bars fit the window, never the other way round.
+        let bar = NSHostingView(rootView: EditorToolbar(model: model)); bar.sizingOptions = []
         let root = NSView()
         scroll.contentView = CenteringClipView()
         scroll.documentView = canvas
-        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .legacy
         scroll.allowsMagnification = true; scroll.minMagnification = 0.1; scroll.maxMagnification = 8
         applyTheme()
         themeWatch = ToolbarPrefs.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.applyTheme() } }
-        let bottom: NSView = timeline ?? NSHostingView(rootView: BottomBar(model: model))
+        let bottom: NSView = timeline ?? { let b = NSHostingView(rootView: BottomBar(model: model)); b.sizingOptions = []; return b }()
         let side = NSHostingView(rootView: LayersPanel(model: model))
-        side.clipsToBounds = true
+        side.clipsToBounds = true; side.sizingOptions = []
         layers = side
         for v in [bar, scroll, side, bottom] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v) }
         let wide = side.widthAnchor.constraint(equalToConstant: model.showsLayers ? LayersPanel.width : 0)

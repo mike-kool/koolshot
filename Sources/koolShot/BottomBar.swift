@@ -6,25 +6,34 @@ import SwiftUI
 struct BottomBar: View {
     static let height: CGFloat = 58, wide: CGFloat = 128, narrow: CGFloat = 92, gap: CGFloat = 10, edge: CGFloat = 14
     /// Where the Share button is, measured from the bottom right corner, for the menu it opens.
-    static func shareBox(in b: CGRect) -> CGRect { CGRect(x: b.maxX - edge - 2 * (wide + gap) - (narrow + gap) - narrow, y: b.minY + (height - 36) / 2, width: narrow, height: 36) }
+    static func shareBox(in b: CGRect) -> CGRect {
+        let s = Widths(b.width)
+        return CGRect(x: b.maxX - edge - 2 * (s.wide + gap) - (s.cancel + gap) - s.share, y: b.minY + (height - 36) / 2, width: s.share, height: 36)
+    }
+    /// Smaller buttons, without their shortcuts, in a narrow window.
+    struct Widths {
+        let small: Bool, wide: CGFloat, cancel: CGFloat, share: CGFloat
+        init(_ width: CGFloat) { small = width < 540; wide = small ? 84 : BottomBar.wide; cancel = small ? 72 : narrow; share = small ? 40 : narrow }
+    }
     @ObservedObject var model: EditorModel
     @ObservedObject private var prefs = ToolbarPrefs.shared
     @Environment(\.colorScheme) private var scheme
-    var body: some View {
+    var body: some View { GeometryReader { g in row(Widths(g.size.width)) }.frame(height: Self.height) }
+    private func row(_ s: Widths) -> some View {
         let t = prefs.theme, copied = model.status == "Copied"
-        HStack(spacing: Self.gap) {
+        return HStack(spacing: Self.gap) {
             Text(copied ? "" : model.status).font(.callout).lineLimit(1).truncationMode(.middle).opacity(0.8)
             Spacer(minLength: 8)
-            Button { model.onShare() } label: { face("Share", "square.and.arrow.up", nil, width: Self.narrow) }
+            Button { model.onShare() } label: { face(s.small ? "" : "Share", "square.and.arrow.up", nil, width: s.share) }
                 .buttonStyle(BarButton(fill: .clear, ink: t.ink))
                 .help("Share with Messages, Mail, AirDrop and more").accessibilityLabel("Share")
-            Button { model.onCancel() } label: { face("Cancel", nil, nil, width: Self.narrow) }
+            Button { model.onCancel() } label: { face("Cancel", nil, nil, width: s.cancel) }
                 .buttonStyle(BarButton(fill: t.ink.opacity(0.07), ink: t.ink))
                 .help("Close without saving (⌘W)").accessibilityLabel("Cancel")
-            Button { model.onCopy() } label: { face(copied ? "Copied" : "Copy", copied ? "checkmark" : "doc.on.doc", copied ? nil : "⌘C", width: Self.wide) }
+            Button { model.onCopy() } label: { face(copied ? "Copied" : "Copy", copied ? "checkmark" : "doc.on.doc", copied || s.small ? nil : "⌘C", width: s.wide) }
                 .buttonStyle(BarButton(fill: t.ink.opacity(0.14), ink: t.ink))
                 .help("Copy to the clipboard, with any markup, to paste anywhere (⌘C)").accessibilityLabel(copied ? "Copied" : "Copy")
-            Button { model.onSave() } label: { face("Save", "square.and.arrow.down", "⌘S", width: Self.wide) }
+            Button { model.onSave() } label: { face("Save", "square.and.arrow.down", s.small ? nil : "⌘S", width: s.wide) }
                 .buttonStyle(BarButton(fill: t.accent, ink: Color(nsColor: t.onAccent)))
                 .help("Save with markup (⌘S)").accessibilityLabel("Save")
         }
@@ -38,7 +47,7 @@ struct BottomBar: View {
     private func face(_ title: String, _ symbol: String?, _ keys: String?, width: CGFloat) -> some View {
         HStack(spacing: 6) {
             if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)) }
-            Text(title).font(.system(size: 14, weight: .semibold))
+            if !title.isEmpty { Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).fixedSize() }
             if let keys { Text(keys).font(.system(size: 11, weight: .medium)).opacity(0.75) }
         }.frame(width: width, height: 36)
     }

@@ -105,22 +105,13 @@ struct SizeMenu: View {
     let model: EditorModel
     let page: CGSize
     let chosen: OutputSize
-    @ObservedObject private var saved = SavedSizes.shared
     @State private var adding = false
 
     var body: some View {
         let now = chosen.pixels(for: page)
         VStack(alignment: .leading, spacing: 0) {
             Menu {
-                row(.full)
-                Section("Common Sizes") { ForEach(OutputSize.common, id: \.self) { row($0) } }
-                Section("My Sizes") {
-                    ForEach(saved.list, id: \.self) { row($0) }
-                    Button("Add My Own Size…") { adding = true }
-                    if !saved.list.isEmpty {
-                        Menu("Remove a Size") { ForEach(saved.list, id: \.self) { s in Button(s.title) { saved.remove(s) } } }
-                    }
-                }
+                SizeItems(model: model, page: page, chosen: chosen, adding: $adding)
             } label: { Text("\(Int(now.width))×\(Int(now.height)) px").font(.system(size: 11, weight: .medium).monospacedDigit()) }
                 .menuStyle(.borderlessButton).fixedSize()
             Text(chosen == .full ? "Full size" : chosen.name.isEmpty ? chosen.measure : chosen.name)
@@ -129,7 +120,25 @@ struct SizeMenu: View {
         .frame(width: 112, alignment: .leading)
         .help("Size of the finished picture. New captures use it too.").accessibilityLabel("Size")
         .popover(isPresented: $adding, arrowEdge: .bottom) {
-            AddSize(page: page) { s in saved.add(s); model.pick(size: s); adding = false }
+            AddSize(page: page) { s in SavedSizes.shared.add(s); model.pick(size: s); adding = false }
+        }
+    }
+}
+struct SizeItems: View {
+    let model: EditorModel
+    let page: CGSize
+    let chosen: OutputSize
+    @Binding var adding: Bool
+    @ObservedObject private var saved = SavedSizes.shared
+    var body: some View {
+        row(.full)
+        Section("Common Sizes") { ForEach(OutputSize.common, id: \.self) { row($0) } }
+        Section("My Sizes") {
+            ForEach(saved.list, id: \.self) { row($0) }
+            Button("Add My Own Size…") { adding = true }
+            if !saved.list.isEmpty {
+                Menu("Remove a Size") { ForEach(saved.list, id: \.self) { s in Button(s.title) { saved.remove(s) } } }
+            }
         }
     }
     private func row(_ s: OutputSize) -> some View {

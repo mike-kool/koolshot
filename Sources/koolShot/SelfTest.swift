@@ -185,6 +185,16 @@ enum SelfTest {
         check(!m.dirty, "a marked-up video saves")
         settle()
         check(tl.shown == m.kept && tl.message.hasPrefix("✓ Saved") && tl.x(m.kept.upperBound) == tl.track.maxX, "after saving, the timeline is just the trimmed video")
+        do {
+            let was = e.window!.contentView!.frame.size
+            for x in [560, 700, 1000] {
+                e.window!.setContentSize(CGSize(width: x, height: 420)); e.window!.contentView!.layoutSubtreeIfNeeded(); settle()
+                let b = tl.subviews.filter { !$0.isHidden && $0.frame.width > 0 && $0.frame.minY >= tl.bounds.height - 50 }.map(\.frame).sorted { $0.minX < $1.minX }
+                check(tl.bounds.width == CGFloat(x) && b.allSatisfy { $0.minX >= 0 && $0.maxX <= CGFloat(x) } && zip(b, b.dropFirst()).allSatisfy { $0.maxX <= $1.minX }, "a recording's buttons fit, without overlapping, \(x) wide")
+                snapshot(e.window!.contentView!, output.appendingPathComponent("video-\(x).png"))
+            }
+            e.window!.setContentSize(was); e.window!.contentView!.layoutSubtreeIfNeeded(); settle()
+        }
         spin(0.3); snapshot(e.window!.contentView!, output.appendingPathComponent("saved.png"))
         m.undo(); m.undo(); settle()
         check(tl.shown == 0...clip.duration && !tl.isTrimmed, "undoing the trim brings the rest back")
@@ -245,6 +255,72 @@ enum SelfTest {
         return failures == 0 ? 0 : 1
     }
 
+    /// The window opens the size of the capture, can be made any size, and nothing in the toolbar goes missing when it's narrow.
+    private static func windowSizeChecks(_ output: URL, _ image: CGImage) {
+        let suite = "koolShot.size.\(UUID().uuidString)", shared = ToolbarPrefs.shared
+        ToolbarPrefs.shared = ToolbarPrefs(UserDefaults(suiteName: suite)!)
+        defer { ToolbarPrefs.shared = shared; UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let e = EditorWindowController(image: image, scale: 2, screen: nil), w = e.window!, m = e.model
+        defer { w.close() }
+        w.setFrameOrigin(CGPoint(x: -6000, y: -6000)); w.orderFrontRegardless(); settle()
+        let room = (NSScreen.main?.visibleFrame.size) ?? CGSize(width: 1280, height: 800), opened = w.contentView!.frame.size
+        let want = CGSize(width: min(e.canvas.frame.width + 48, room.width * 0.9), height: min(e.canvas.frame.height + 48 + EditorToolbar.height + BottomBar.height, room.height * 0.88))
+        check(abs(opened.width - want.width) < 2 && abs(opened.height - want.height) < 2, "the window opens the size of the capture (\(Int(opened.width))×\(Int(opened.height)))")
+        check(!e.view.across && !e.view.down, "no scroll bars while the whole picture shows")
+        let zoom = e.view.zoom
+        for s in [CGSize(width: 400, height: 260), CGSize(width: 640, height: 400), CGSize(width: 800, height: 900), CGSize(width: 1300, height: 300)] {
+            w.setContentSize(s); settle()
+            check(w.contentView!.frame.size == s, "the window can be \(Int(s.width))×\(Int(s.height)) (\(w.contentView!.frame.size))")
+            check(e.view.zoom == zoom, "the picture keeps its zoom at \(Int(s.width))×\(Int(s.height))")
+            check(e.view.across == (s.width < 900) && e.view.down == (s.height < 600), "scroll bars show when the picture is bigger than its space at \(Int(s.width))×\(Int(s.height))")
+            snapshot(w.contentView!, output.appendingPathComponent("size-\(Int(s.width)).png"))
+        }
+        // Open each overflow menu with a real click, and choose something from it.
+        w.setContentSize(CGSize(width: 400, height: 260)); settle()
+        func choose(_ y: CGFloat, _ title: String) -> [String] {
+            var seen: [String] = [], timer: Timer?
+            let watch = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+                guard let menu = n.object as? NSMenu else { return }
+                // Once the menu is up: it can't be closed while it's still opening.
+                let t = Timer(timeInterval: 0.2, repeats: true) { t in
+                    MainActor.assumeIsolated {
+                        if seen.isEmpty {
+                            seen = menu.items.map(\.title)
+                            if let i = menu.items.firstIndex(where: { $0.title.hasPrefix(title) }) { menu.performActionForItem(at: i) }
+                        }
+                        menu.cancelTrackingWithoutAnimation()
+                    }
+                }
+                RunLoop.main.add(t, forMode: .eventTracking); RunLoop.main.add(t, forMode: .common)
+                timer = t
+            }
+            defer { NotificationCenter.default.removeObserver(watch) }
+            for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                w.sendEvent(NSEvent.mouseEvent(with: t, location: CGPoint(x: 373, y: 260 - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+                settle()
+            }
+            settle(); timer?.invalidate(); return seen
+        }
+        let layers = m.showsLayers, first = choose(22, "Blur ("), second = choose(64, "Layers List")
+        check(first.contains { $0.hasPrefix("Pin on Top") } && first.contains("Zoom") && m.tool == .blur, "a tool can be chosen from the overflow menu (\(first.joined(separator: ", ")))")
+        check(second.contains("Shapes") && second.contains("Settings") && m.showsLayers != layers, "and a button from the second one (\(second.joined(separator: ", ")))")
+        m.showsLayers = layers; m.tool = .arrow; settle()
+        var wide: [String] = [], lost: [String] = []
+        for size in 0..<3 {
+            ToolbarPrefs.shared.size = size
+            let everything = ToolbarPlan(model: m, prefs: .shared, width: 3000)
+            check(!everything.topSpills && !everything.lowSpills, "a wide window has no overflow menu")
+            for x in stride(from: 400, through: 1400, by: 20) {
+                let p = ToolbarPlan(model: m, prefs: .shared, width: CGFloat(x))
+                let need = NSHostingView(rootView: ToolbarRows(model: m, width: CGFloat(x))).fittingSize.width
+                if need > CGFloat(x) { wide.append("\(size): \(need) in \(x)") }
+                if p.tools + p.toolsOut != everything.tools || p.top.union(p.topOut).union([.dragOut]) != everything.top || p.low.union(p.lowOut) != everything.low { lost.append("\(size) at \(x)") }
+            }
+        }
+        check(wide.isEmpty, "the toolbar fits every width \(wide.prefix(6))")
+        check(lost.isEmpty, "whatever doesn't fit is in the overflow menus \(lost.prefix(6))")
+    }
+
     static func run(output: URL) -> Int32 {
         Toast.quiet = true
         // Never the person's own keys: a copy built for checking would make macOS ask for them.
@@ -293,6 +369,7 @@ enum SelfTest {
             check(pressed == ["save", "copy", "cancel", "share"], "clicking Save, Copy, Cancel and Share does each one (\(pressed.joined(separator: ", ")))")
         } else { check(false, "a screenshot has its bar at the bottom") }
         check(Toast.last == "Copied to clipboard" && Toast.panel == nil, "copying says so")
+        windowSizeChecks(output, image)
         do {
             let kept = output.appendingPathComponent("kept-\(UUID().uuidString)"); try? Data().write(to: kept)
             defer { try? FileManager.default.removeItem(at: kept) }

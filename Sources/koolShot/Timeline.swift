@@ -73,9 +73,14 @@ final class TimelineView: NSView {
         cutButton.frame = CGRect(x: bounds.width - 110, y: 9, width: 100, height: 24)
         save.frame = CGRect(x: bounds.width - 212, y: foot + 6, width: 200, height: 36)
         var right = save.frame.minX - 12
-        for (b, w) in [(cancel, 84.0), (share, 84), (copyFile, 104), (reveal, 124), (full, 134)] where !b.isHidden { b.frame = CGRect(x: right - w, y: foot + 10, width: w, height: 28); right -= w + 6 }
-        if !dragFile.isHidden { dragFile.frame = CGRect(x: right - 30, y: foot + 10, width: 30, height: 28); right -= 36 }
-        info.frame = CGRect(x: 14, y: foot + 15, width: max(60, right - 22), height: 18)
+        // In a narrow window the least needed buttons give up their place.
+        var room = right - 14 - 84 - 90
+        func fits(_ v: NSView, _ w: CGFloat) -> Bool { guard !v.isHidden, w + 6 <= room else { return false }; room -= w + 6; return true }
+        let roomy = [(full as NSView, 134.0), (copyFile, 104), (dragFile, 30), (reveal, 124)].filter { fits($0.0, $0.1) }.map(\.0)
+        for v in [full, copyFile, dragFile, reveal] as [NSView] where !roomy.contains(v) { v.frame = .zero }
+        for (b, w) in [(cancel, 84.0), (share, 84), (copyFile, 104), (reveal, 124), (full, 134)] where b === cancel || b === share || roomy.contains(b) { b.frame = CGRect(x: right - w, y: foot + 10, width: w, height: 28); right -= w + 6 }
+        if roomy.contains(dragFile) { dragFile.frame = CGRect(x: right - 30, y: foot + 10, width: 30, height: 28); right -= 36 }
+        info.frame = CGRect(x: 14, y: foot + 15, width: max(0, right - 22), height: 18)
         for (i, r) in rows.enumerated() { r.place(lane(i), width: bounds.width) }
     }
     var isTrimmed: Bool { model.kept.lowerBound > 0.001 || model.kept.upperBound < clip.duration - 0.001 }
